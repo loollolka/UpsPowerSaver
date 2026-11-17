@@ -1,0 +1,32 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AssemblyName>UpsMode</AssemblyName>
+    <RootNamespace>UpsMode</RootNamespace>
+    <Product>Режим ИБП</Product>
+    <AssemblyTitle>Режим ИБП</AssemblyTitle>
+    <Version>1.0.0</Version>
+    <StartupObject>UpsMode.Program</StartupObject>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationIcon>app.ico</ApplicationIcon>
+
+    <!-- Один exe-файл; нужен только установленный .NET Desktop Runtime 10 -->
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <SelfContained>false</SelfContained>
+    <PublishSingleFile>true</PublishSingleFile>
+    <EnableSingleFileAnalyzer>false</EnableSingleFileAnalyzer>
+    <DebugType>embedded</DebugType>
+    <SatelliteResourceLanguages>ru</SatelliteResourceLanguages>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <EmbeddedResource Include="DefaultProfiles.json" LogicalName="DefaultProfiles.json" />
+    <Resource Include="app.ico" />
+  </ItemGroup>
+
+</Project>

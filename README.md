@@ -3,6 +3,16 @@
 Программа для Windows: когда выключили свет и ПК работает от ИБП, одной кнопкой снижает потребление,
 чтобы успеть доделать работу, или спокойно уводит ПК в гибернацию / выключает его.
 
+## Установка
+
+1. Откройте страницу **Releases** справа и скачайте `UpsMode.exe`.
+2. Положите его в отдельную постоянную папку (например, `C:\Программы\UpsMode`): рядом с ним появится файл
+   настроек `profiles.json`. Запускайте двойным щелчком, ничего дополнительно ставить не нужно.
+3. Если Windows покажет «Windows защитила ваш компьютер»: нажмите «Подробнее» → «Выполнить в любом случае»
+   (у программы нет платной цифровой подписи).
+
+Что нужно: Windows 10 или 11, 64-битная. Мощность и лимит видеокарты — только для NVIDIA.
+
 ## Что умеет
 
 - **Потребление сейчас** — мощность процессора (датчик RAPL) и видеокарты NVIDIA (NVML), раз в 2 секунды.
@@ -37,7 +47,9 @@ UpsMode.exe --restore           вернуть как было
 Нужен .NET SDK 10.
 
 ```
-dotnet publish -c Release -o publish
+dotnet publish -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -o publish
 ```
 
-Получится один файл `publish\UpsMode.exe` (нужен установленный .NET Desktop Runtime 10).
+Получится один файл `publish\UpsMode.exe`, которому не нужен установленный .NET.
+Короткая команда `dotnet publish -c Release -o publish` даёт маленький exe, но ему нужен
+[.NET 10 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/10.0).

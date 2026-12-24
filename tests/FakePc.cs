@@ -180,18 +180,13 @@ internal static partial class Nvml
     {
         if (FakePc.Gpu == null) return Unavailable;
         if (!FakePc.Admin) return NoPermission;
-        SetAsAdmin(watts);
+        FakePc.Change($"card limit {watts:0.###} W");
+        FakePc.Gpu = FakePc.Gpu with { LimitW = watts };
         return 0;
-    }
-
-    public static void SetAsAdmin(double watts)
-    {
-        FakePc.Change($"card limit {watts:0} W");
-        FakePc.Gpu = FakePc.Gpu! with { LimitW = watts };
     }
 }
 
-internal static class AdminHelper
+internal static partial class AdminHelper
 {
     public static bool AlreadyAdmin => FakePc.Admin;
 
@@ -199,7 +194,15 @@ internal static class AdminHelper
     {
         FakePc.Prompts++;
         if (FakePc.SaysNo) throw new InvalidOperationException("you declined the administrator prompt");
-        Nvml.SetAsAdmin(watts);
+
+        // The copy with administrator rights: it gets the same command line and runs the same code as the real one
+        FakePc.Admin = true;
+        try
+        {
+            int code = Cli.Run(Arguments(watts));
+            if (code != 0) throw new InvalidOperationException("the driver returned error " + code);
+        }
+        finally { FakePc.Admin = false; }
     }
 }
 

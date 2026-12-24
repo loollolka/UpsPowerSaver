@@ -250,7 +250,9 @@ public partial class MainWindow : Window
 
     private void OnSettings(object sender, RoutedEventArgs e)
     {
-        try { Procs.Start("notepad.exe", $"\"{_engine.ProfilesPath}\""); }
+        // The one that belongs to Windows, not a file with this name next to the program
+        string notepad = Path.Combine(Environment.SystemDirectory, "notepad.exe");
+        try { Procs.Start(File.Exists(notepad) ? notepad : "notepad.exe", $"\"{_engine.ProfilesPath}\""); }
         catch (Exception ex) { Warn(Loc.T("Не удалось открыть настройки: ", "The settings could not be opened: ") + ex.Message); }
     }
 

@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json.Serialization;
 
 namespace UpsMode.Native;
@@ -84,6 +85,17 @@ internal static partial class Nvml
 {
     public const int NoPermission = 4;
     public const int Unavailable = 100;
+}
+
+internal static partial class AdminHelper
+{
+    public const string Command = "--set-gpu-limit";
+
+    /// <summary>
+    /// The command line for the copy of the program with administrator rights. To the milliwatt: in whole watts
+    /// an original limit of 187.5 W would come back as 188 W.
+    /// </summary>
+    public static string[] Arguments(double watts) => [Command, watts.ToString("0.###", CultureInfo.InvariantCulture)];
 }
 
 internal static partial class PowerPlan

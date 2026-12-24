@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Reflection;
 using System.Text;
 using System.Windows.Threading;
@@ -14,6 +15,8 @@ internal static class Runner
 {
     /// <summary>The data folder of the current test: profiles.json, state.json, upsmode.json, upsmode.log.</summary>
     public static string Folder = "";
+
+    private static readonly CultureInfo OwnCulture = CultureInfo.CurrentCulture;
 
     [STAThread]
     private static int Main(string[] args)
@@ -39,7 +42,7 @@ internal static class Runner
             {
                 if (args.Length > 0 && !test.Name.Contains(args[0], StringComparison.OrdinalIgnoreCase)) continue;
                 Fresh(root, test.Name);
-                string name = test.Name.Replace('_', ' ');
+                string name = test.Name.Replace("1_0", "1.0").Replace('_', ' ');
                 done++;
                 try
                 {
@@ -65,6 +68,7 @@ internal static class Runner
     public static void Fresh(string root, string name)
     {
         FakePc.Reset();
+        CultureInfo.CurrentCulture = OwnCulture;
         Loc.OneRun = null;
         Loc.Set("en");
         Folder = Path.Combine(root, name);

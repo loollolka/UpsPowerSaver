@@ -1,6 +1,5 @@
 using System.ComponentModel;
 using System.Diagnostics;
-using System.Globalization;
 
 namespace UpsMode.Native;
 
@@ -8,14 +7,14 @@ namespace UpsMode.Native;
 /// The program itself runs without administrator rights. For the one thing that needs them it starts
 /// itself once more with this single command, and Windows shows its usual prompt.
 /// </summary>
-internal static class AdminHelper
+internal static partial class AdminHelper
 {
     /// <summary>The program already has administrator rights: no prompt will appear.</summary>
     public static bool AlreadyAdmin => Environment.IsPrivilegedProcess;
 
     public static void SetGpuLimit(double watts)
     {
-        var psi = new ProcessStartInfo(Environment.ProcessPath!, "--set-gpu-limit " + watts.ToString("0", CultureInfo.InvariantCulture))
+        var psi = new ProcessStartInfo(Environment.ProcessPath!, string.Join(' ', Arguments(watts)))
         {
             UseShellExecute = true,
             Verb = "runas",

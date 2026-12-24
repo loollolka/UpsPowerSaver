@@ -11,6 +11,8 @@ internal static class PcPower
 
     private static void Run(string args)
     {
-        using var _ = Process.Start(new ProcessStartInfo("shutdown.exe", args) { UseShellExecute = false, CreateNoWindow = true });
+        // With the full path: a file with this name next to the program must not be started instead
+        string shutdown = Path.Combine(Environment.SystemDirectory, "shutdown.exe");
+        using var _ = Process.Start(new ProcessStartInfo(shutdown, args) { UseShellExecute = false, CreateNoWindow = true });
     }
 }

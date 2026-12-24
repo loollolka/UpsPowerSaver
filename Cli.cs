@@ -7,7 +7,7 @@ namespace UpsMode;
 internal static class Cli
 {
     private static readonly string[] Commands =
-        ["--status", "--plan", "--apply", "--restore", "--set-gpu-limit", "--brightness", "--help", "-h", "/?", "--version"];
+        ["--status", "--plan", "--apply", "--restore", AdminHelper.Command, "--brightness", "--help", "-h", "/?", "--version"];
 
     public static bool IsCommand(string arg) => Commands.Contains(arg, StringComparer.OrdinalIgnoreCase);
 
@@ -38,7 +38,7 @@ internal static class Cli
     public static int Run(string[] args)
     {
         string command = args[0].ToLowerInvariant();
-        if (command == "--set-gpu-limit") return SetGpuLimit(args);
+        if (command == AdminHelper.Command) return SetGpuLimit(args);
 
         using var o = ConsoleOutput.Open();
         return Run(o, command, args.ElementAtOrDefault(1));

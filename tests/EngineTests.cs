@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Reflection;
 using System.Text.RegularExpressions;
 using UpsMode.Native;
@@ -136,9 +137,12 @@ internal static class EngineTests
             (120, 100, 220, 150, 120),   // lowered by the person
             (450, 150, 600, 100, 150),   // a big card does not go down to 100 W
             (200, 100, 220, 1000, 200),
+            (187.5, 100, 220, 100, 100), // half a watt must not get lost on the way back
+            (38.5, 30, 38.5, 30, 30),    // the maximum of the card itself is not a whole number
         })
         {
             Fresh(Folder, $"{now}-{want}");
+            CultureInfo.CurrentCulture = new CultureInfo("ru-RU");   // 187,5 with a comma must not confuse the copy with administrator rights
             FakePc.Gpu = FakePc.Gpu! with { LimitW = now, MinLimitW = min, MaxLimitW = max };
             Write($$"""{ "id": "a", "gpuPowerLimitW": {{want}} }""");
             string before = FakePc.Everything();
@@ -153,16 +157,16 @@ internal static class EngineTests
 
     public static void Another_profile_does_not_raise_the_limit_above_the_original()
     {
-        FakePc.Gpu = FakePc.Gpu! with { LimitW = 160 };
+        FakePc.Gpu = FakePc.Gpu! with { LimitW = 160.5 };
         Write("""{ "id": "low", "gpuPowerLimitW": 100 }""", """{ "id": "middle", "gpuPowerLimitW": 130 }""", """{ "id": "high", "gpuPowerLimitW": 210 }""");
         var engine = Open();
         double Limit(int profile) { engine.Apply(engine.Config.Profiles[profile]); return FakePc.Gpu!.LimitW; }
         Check.Equal(100, Limit(0), "low");
         Check.Equal(130, Limit(1), "middle");
-        Check.Equal(160, Limit(2), "high: the original limit, not more");
+        Check.Equal(160.5, Limit(2), "high: the original limit, not more");
         Check.Equal(100, Limit(0), "low again");
         engine.Restore();
-        Check.Equal(160, FakePc.Gpu!.LimitW, "the original limit");
+        Check.Equal(160.5, FakePc.Gpu!.LimitW, "the original limit");
     }
 
     public static void Declining_the_administrator_prompt_changes_only_the_limit()

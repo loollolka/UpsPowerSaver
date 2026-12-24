@@ -1,4 +1,4 @@
-* text=auto
-*.cmd text eol=crlf
+# The same line ends on every PC, so that everybody builds the same files
+* text=auto eol=crlf
 *.ico binary
 *.jpg binary

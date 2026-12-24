@@ -42,6 +42,9 @@ internal static class Pictures
                 text = text.Contains(old) ? text.Replace(old, value) : throw new InvalidOperationException(old);
             One(code, w => Shot(w, "custom"), () => File.WriteAllText(At("profiles.json"), text));
 
+            // Not for the README: how the window looks when it does not fit the screen
+            One(code, w => { WindowTests.SetScreen(w, WindowTests.SmallScreen); Shot(w, "small"); });
+
             One(code, w => Shot(w, "without"), () => { FakePc.Gpu = null; FakePc.CpuW = null; FakePc.HibernateOn = false; });
         }
     }

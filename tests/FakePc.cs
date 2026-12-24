@@ -174,7 +174,7 @@ internal static partial class Displays
 
 internal static partial class Nvml
 {
-    public static GpuInfo? Read() => FakePc.Gpu is { } g && FakePc.ActivePlan == PowerPlan.Ours ? g with { PowerW = g.PowerW * 0.6 } : FakePc.Gpu;
+    public static GpuInfo? Read() => FakePc.Gpu is { } g && FakePc.ActivePlan == PowerPlan.Ours ? g with { PowerW = g.PowerW - 16 } : FakePc.Gpu;
 
     public static int SetLimit(double watts)
     {
@@ -302,7 +302,7 @@ internal static class PcPower
 internal sealed class CpuSensors : IDisposable
 {
     public bool HasPower => FakePc.CpuW != null;
-    public (double? PowerW, double? LoadPercent) Read() => (FakePc.ActivePlan == PowerPlan.Ours ? FakePc.CpuW * 0.6 : FakePc.CpuW, 7);
+    public (double? PowerW, double? LoadPercent) Read() => (FakePc.ActivePlan == PowerPlan.Ours ? FakePc.CpuW - 17 : FakePc.CpuW, 7);
     public void Dispose() { }
 }
 

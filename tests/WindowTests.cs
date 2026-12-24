@@ -12,7 +12,7 @@ namespace UpsMode.Tests;
 internal static class WindowTests
 {
     /// <summary>1080 lines at 150 % scaling without the taskbar, in units of the window.</summary>
-    private const int SmallScreen = 672;
+    internal const int SmallScreen = 672;
 
     internal static void With(Action<MainWindow, Engine> test)
     {
@@ -53,7 +53,7 @@ internal static class WindowTests
         return texts;
     }
 
-    private static void SetScreen(MainWindow window, int units)
+    internal static void SetScreen(MainWindow window, int units)
     {
         FakePc.WorkHeight = (int)(units * VisualTreeHelper.GetDpi(window).DpiScaleY);
         window.Left -= 10;   // as if the window came to another monitor

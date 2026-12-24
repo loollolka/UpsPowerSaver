@@ -1,4 +1,8 @@
-using System.Globalization;
+using System.Runtime.InteropServices;
+
+// nvml.dll and all other libraries are taken only from the Windows folder, never from the folder of the program:
+// it can be started with administrator rights, and a planted file must not get them.
+[assembly: DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
 
 namespace UpsMode;
 
@@ -7,14 +11,18 @@ internal static class Program
     [STAThread]
     private static int Main(string[] args)
     {
-        // Числа и даты — по-русски (запятая в дробях), независимо от языка Windows.
-        var ru = new CultureInfo("ru-RU");
-        CultureInfo.DefaultThreadCurrentCulture = ru;
-        CultureInfo.CurrentCulture = ru;
+        const string lang = "--lang=";
+        Loc.OneRun = args.LastOrDefault(a => a.StartsWith(lang, StringComparison.OrdinalIgnoreCase))?[lang.Length..].ToLowerInvariant() switch
+        {
+            "ru" => "ru",
+            "en" => "en",
+            _ => null
+        };
+        args = args.Where(a => !a.StartsWith(lang, StringComparison.OrdinalIgnoreCase)).ToArray();
 
         if (args.Length > 0 && Cli.IsCommand(args[0])) return Cli.Run(args);
 
-        // Служебный режим для проверки вёрстки: нарисовать окно в PNG, ничего не трогая.
+        // To check the layout: draw the window to a PNG and touch nothing.
         string? screenshot = null, fakeActive = null;
         for (int i = 0; i < args.Length - 1; i++)
         {
@@ -25,10 +33,10 @@ internal static class Program
         Mutex? single = null;
         if (screenshot == null)
         {
-            single = new Mutex(true, @"Local\UpsMode.SingleInstance", out bool first);
+            single = new Mutex(true, SingleInstance.MutexName, out bool first);
             if (!first)
             {
-                SingleInstance.SignalFirst();   // программа уже открыта — просто показать её окно
+                SingleInstance.SignalFirst();   // the program is already open, just show its window
                 return 0;
             }
         }
@@ -38,35 +46,5 @@ internal static class Program
         int code = app.Run();
         GC.KeepAlive(single);
         return code;
-    }
-}
-
-internal static class SingleInstance
-{
-    private const string EventName = @"Local\UpsMode.Activate";
-
-    public static void SignalFirst()
-    {
-        try
-        {
-            using var ev = EventWaitHandle.OpenExisting(EventName);
-            ev.Set();
-        }
-        catch { }
-    }
-
-    public static void Listen(Action onSignal)
-    {
-        var ev = new EventWaitHandle(false, EventResetMode.AutoReset, EventName);
-        var thread = new Thread(() =>
-        {
-            while (true)
-            {
-                ev.WaitOne();
-                onSignal();
-            }
-        })
-        { IsBackground = true, Name = "single-instance" };
-        thread.Start();
     }
 }

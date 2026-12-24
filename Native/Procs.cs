@@ -5,18 +5,13 @@ using Microsoft.Win32;
 
 namespace UpsMode.Native;
 
-/// <summary>Процесс из системного снимка. Name — без «.exe». CpuTicks — в единицах по 100 нс.</summary>
-internal readonly record struct ProcRow(int Pid, int ParentPid, string Name, int Session, long CpuTicks);
-
-internal sealed record TopItem(string Name, double Percent, int Count, bool Closable);
-
-internal static class Procs
+internal static partial class Procs
 {
     public static readonly int CurrentSession = Process.GetCurrentProcess().SessionId;
 
     /// <summary>
-    /// Все процессы системы с затраченным процессорным временем. В отличие от Process.GetProcesses,
-    /// видит и системные службы (Защитник, обновления), которые часто и грузят ПК.
+    /// All processes with the processor time they have used. Unlike Process.GetProcesses it also sees
+    /// the system services (Defender, updates), which are often the ones that load the PC.
     /// </summary>
     public static List<ProcRow> Snapshot()
     {
@@ -76,7 +71,7 @@ internal static class Procs
         finally { CloseHandle(h); }
     }
 
-    /// <summary>Командная строка процесса — чтобы потом запустить программу так же, как она была запущена.</summary>
+    /// <summary>The command line of a process, to start the program later the same way it was started.</summary>
     public static string? GetCommandLine(int pid)
     {
         IntPtr h = OpenProcess(QueryLimited | VmRead, false, pid);
@@ -108,22 +103,16 @@ internal static class Procs
         finally { CloseHandle(h); }
     }
 
-    /// <summary>Аргументы из командной строки (всё, что после пути к exe).</summary>
-    public static string ArgsOf(string? commandLine, string exePath)
+    public static void Start(string exe, string args)
     {
-        if (string.IsNullOrWhiteSpace(commandLine)) return "";
-        string cmd = commandLine.Trim();
-        if (cmd.StartsWith('"'))
+        using var _ = Process.Start(new ProcessStartInfo(exe, args)
         {
-            int end = cmd.IndexOf('"', 1);
-            return end < 0 ? "" : cmd[(end + 1)..].Trim();
-        }
-        if (cmd.StartsWith(exePath, StringComparison.OrdinalIgnoreCase)) return cmd[exePath.Length..].Trim();
-        int space = cmd.IndexOf(' ');
-        return space < 0 ? "" : cmd[(space + 1)..].Trim();
+            UseShellExecute = true,
+            WorkingDirectory = Path.GetDirectoryName(exe) ?? ""
+        });
     }
 
-    /// <summary>Завершает процесс вместе с дочерними. true — процесса больше нет.</summary>
+    /// <summary>Ends the process together with its children. true: the process is gone.</summary>
     public static bool Kill(int pid)
     {
         try
@@ -133,8 +122,8 @@ internal static class Procs
             p.WaitForExit(3000);
             return true;
         }
-        catch (ArgumentException) { return true; }          // уже завершился
-        catch (InvalidOperationException) { return true; }  // завершился, пока мы к нему шли
+        catch (ArgumentException) { return true; }          // already ended
+        catch (InvalidOperationException) { return true; }  // ended while we were on the way
         catch { return false; }
     }
 
@@ -156,48 +145,7 @@ internal static class Procs
         return !AnyRunning(list);
     }
 
-    /// <summary>Закрывает программу по имени: сначала вежливо (как крестиком), через 3 секунды — принудительно.</summary>
-    public static (int Closed, int Failed) CloseByName(string name)
-    {
-        int me = Environment.ProcessId, closed = 0, failed = 0;
-        var list = new List<Process>();
-        foreach (var p in Process.GetProcessesByName(name))
-        {
-            bool mine;
-            try { mine = p.Id != me && p.SessionId == CurrentSession; }
-            catch { mine = false; }
-            if (mine) list.Add(p); else p.Dispose();
-        }
-
-        foreach (var p in list)
-        {
-            try { if (p.MainWindowHandle != IntPtr.Zero) p.CloseMainWindow(); }
-            catch { }
-        }
-
-        var clock = Stopwatch.StartNew();
-        while (clock.ElapsedMilliseconds < 3000 && list.Any(p => !Exited(p))) Thread.Sleep(150);
-
-        foreach (var p in list)
-        {
-            if (Exited(p)) closed++;
-            else
-            {
-                try { p.Kill(true); closed++; }
-                catch { failed++; }
-            }
-            p.Dispose();
-        }
-        return (closed, failed);
-    }
-
-    private static bool Exited(Process p)
-    {
-        try { return p.HasExited; }
-        catch { return true; }
-    }
-
-    /// <summary>Steam сам пишет в реестр номер запущенной игры (0 — ничего не запущено).</summary>
+    /// <summary>Steam itself writes the number of the running game to the registry (0: nothing is running).</summary>
     public static bool SteamGameRunning()
     {
         try
@@ -229,59 +177,4 @@ internal static class Procs
 
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     private static extern bool QueryFullProcessImageName(IntPtr process, uint flags, StringBuilder name, ref uint size);
-}
-
-/// <summary>Кто сейчас больше всех грузит процессор — по разнице между двумя снимками.</summary>
-internal sealed class CpuTop
-{
-    private Dictionary<int, ProcRow> _prev = [];
-    private long _prevStamp;
-
-    /// <summary>Системные процессы и оболочка Windows — закрывать их из программы нельзя.</summary>
-    private static readonly HashSet<string> Protected = new(StringComparer.OrdinalIgnoreCase)
-    {
-        "System", "Idle", "Registry", "Memory Compression", "Secure System", "smss", "csrss", "wininit",
-        "winlogon", "services", "lsass", "lsaiso", "svchost", "fontdrvhost", "dwm", "explorer", "sihost",
-        "taskhostw", "ctfmon", "RuntimeBroker", "SearchHost", "StartMenuExperienceHost",
-        "ShellExperienceHost", "TextInputHost", "ApplicationFrameHost", "conhost", "dllhost", "audiodg",
-        "MsMpEng", "NisSrv", "SecurityHealthService", "SecurityHealthSystray", "WUDFHost", "spoolsv",
-        "SearchIndexer", "LockApp", "WmiPrvSE", "UpsMode"
-    };
-
-    public List<TopItem> Sample(int take)
-    {
-        var rows = Procs.Snapshot();
-        long stamp = Stopwatch.GetTimestamp();
-        var prev = _prev;
-        long prevStamp = _prevStamp;
-
-        var current = new Dictionary<int, ProcRow>(rows.Count);
-        foreach (var r in rows) current[r.Pid] = r;
-        _prev = current;
-        _prevStamp = stamp;
-
-        if (prev.Count == 0) return [];
-        double elapsed = (stamp - prevStamp) * 1e7 / Stopwatch.Frequency;   // в тех же единицах по 100 нс
-        if (elapsed <= 0) return [];
-        double capacity = elapsed * Environment.ProcessorCount;
-        int me = Environment.ProcessId;
-
-        return rows
-            .Where(r => r.Pid != 0)
-            .Select(r => (Row: r, Delta: prev.TryGetValue(r.Pid, out var old) && old.Name == r.Name
-                ? Math.Max(0, r.CpuTicks - old.CpuTicks)
-                : 0L))
-            .GroupBy(x => x.Row.Name, StringComparer.OrdinalIgnoreCase)
-            .Select(g => new TopItem(
-                g.Key,
-                g.Sum(x => x.Delta) * 100.0 / capacity,
-                g.Count(),
-                !Protected.Contains(g.Key)
-                    && g.Any(x => x.Row.Session == Procs.CurrentSession)
-                    && g.All(x => x.Row.Pid != me)))
-            .Where(t => t.Percent >= 0.5)
-            .OrderByDescending(t => t.Percent)
-            .Take(take)
-            .ToList();
-    }
 }

@@ -1,10 +1,11 @@
 bin/
 obj/
+dist/
 *.user
 .vs/
 
-# Файлы, которые программа создаёт рядом с собой при работе
-profiles.json
-state.json
-state.json.tmp
-upsmode.log
+# Files that the program creates next to itself
+/profiles.json
+/upsmode.json
+/state.json*
+/upsmode.log

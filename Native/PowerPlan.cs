@@ -5,36 +5,17 @@ using System.Text;
 namespace UpsMode.Native;
 
 /// <summary>
-/// Схемы электропитания Windows через powrprof.dll — то же самое, что делает powercfg,
-/// только без консольных окон и разбора текста.
+/// Windows power plans through powrprof.dll: the same as powercfg does,
+/// but without console windows and without reading its text.
 /// </summary>
-internal static class PowerPlan
+internal static partial class PowerPlan
 {
-    public static readonly Guid Balanced = new("381b4222-f694-41f0-9685-ff5bb260df2e");
-
-    /// <summary>Собственная схема программы: создаётся при включении профиля и удаляется при возврате.</summary>
-    public static readonly Guid Ours = new("6f3c1b7e-2a94-4d5e-b8c1-0e5a7d3f9a42");
-
-    public static readonly Guid SubProcessor = new("54533251-82be-4824-96c1-47b60b740d00");
-    public static readonly Guid ProcMax = new("bc5038f7-23e0-4960-96da-33abaf5935ec");
-    public static readonly Guid ProcMax1 = new("bc5038f7-23e0-4960-96da-33abaf5935ed");
-    public static readonly Guid BoostMode = new("be337238-0d82-4146-a960-4f3749d470c7");
-    public static readonly Guid Epp = new("36687f9e-e3a5-4dbf-b1dc-15eb381c6863");
-    public static readonly Guid Epp1 = new("36687f9e-e3a5-4dbf-b1dc-15eb381c6864");
-
-    public static readonly Guid SubVideo = new("7516b95f-f776-4464-8c53-06167f40cc99");
-    public static readonly Guid VideoIdle = new("3c0bc021-c8a8-4e07-a973-6b14cbcb2b7e");
-
-    public static readonly Guid SubSleep = new("238c9fa8-0aad-41ed-83f4-97be242c8f20");
-    public static readonly Guid StandbyIdle = new("29f6c1db-86da-48c5-9fdb-f2b67b1f44da");
-    public static readonly Guid HibernateIdle = new("9d7815a6-7ee4-497e-8888-515a05f02364");
-
     private const uint AccessScheme = 16;
     private const uint ErrorAlreadyExists = 183;
 
     public static Guid GetActive()
     {
-        Check(PowerGetActiveScheme(IntPtr.Zero, out IntPtr p), "чтение активной схемы питания");
+        Check(PowerGetActiveScheme(IntPtr.Zero, out IntPtr p), Loc.T("чтение активной схемы питания", "reading the active power plan"));
         try { return Marshal.PtrToStructure<Guid>(p); }
         finally { LocalFree(p); }
     }
@@ -64,7 +45,7 @@ internal static class PowerPlan
         return Encoding.Unicode.GetString(buf, 0, (int)size).TrimEnd('\0');
     }
 
-    /// <summary>Создаёт схему программы копией «Сбалансированной», если её ещё нет.</summary>
+    /// <summary>Creates the plan of this program as a copy of Balanced, unless it is already there.</summary>
     public static void EnsureOurs(string name, string description)
     {
         var all = All();
@@ -77,7 +58,7 @@ internal static class PowerPlan
                 Marshal.StructureToPtr(Ours, dest, false);
                 IntPtr destRef = dest;
                 uint rc = PowerDuplicateScheme(IntPtr.Zero, ref source, ref destRef);
-                if (rc != 0 && rc != ErrorAlreadyExists) throw Fail(rc, "создание схемы питания");
+                if (rc != 0 && rc != ErrorAlreadyExists) throw Fail(rc, Loc.T("создание схемы питания", "creating the power plan"));
             }
             finally { Marshal.FreeHGlobal(dest); }
         }
@@ -89,15 +70,15 @@ internal static class PowerPlan
         PowerWriteDescription(IntPtr.Zero, ref ours, IntPtr.Zero, IntPtr.Zero, d, (uint)d.Length);
     }
 
-    /// <summary>Записывает значение в схему программы (и для сети, и для батареи).</summary>
+    /// <summary>Writes a value to the plan of this program (both for mains power and for battery).</summary>
     public static void Write(Guid sub, Guid setting, uint value)
     {
         Guid ours = Ours;
-        Check(PowerWriteACValueIndex(IntPtr.Zero, ref ours, ref sub, ref setting, value), "запись настройки питания");
+        Check(PowerWriteACValueIndex(IntPtr.Zero, ref ours, ref sub, ref setting, value), Loc.T("запись настройки питания", "writing a power setting"));
         PowerWriteDCValueIndex(IntPtr.Zero, ref ours, ref sub, ref setting, value);
     }
 
-    /// <summary>То же, но молча пропускает настройки, которых на этом ПК нет.</summary>
+    /// <summary>The same, but silently skips settings that this PC does not have.</summary>
     public static void TryWrite(Guid sub, Guid setting, uint value)
     {
         Guid ours = Ours;
@@ -105,7 +86,7 @@ internal static class PowerPlan
         PowerWriteDCValueIndex(IntPtr.Zero, ref ours, ref sub, ref setting, value);
     }
 
-    /// <summary>Возвращает в схеме программы значение, как в «Сбалансированной».</summary>
+    /// <summary>Puts the value from Balanced back into the plan of this program.</summary>
     public static void CopyFromBalanced(Guid sub, Guid setting)
     {
         Guid ours = Ours, src = Balanced;
@@ -119,12 +100,12 @@ internal static class PowerPlan
         PowerReadACValueIndex(IntPtr.Zero, ref scheme, ref sub, ref setting, out uint v) == 0 ? v : null;
 
     public static void SetActive(Guid scheme) =>
-        Check(PowerSetActiveScheme(IntPtr.Zero, ref scheme), "переключение схемы питания");
+        Check(PowerSetActiveScheme(IntPtr.Zero, ref scheme), Loc.T("переключение схемы питания", "switching the power plan"));
 
     public static void Delete(Guid scheme) =>
-        Check(PowerDeleteScheme(IntPtr.Zero, ref scheme), "удаление схемы питания");
+        Check(PowerDeleteScheme(IntPtr.Zero, ref scheme), Loc.T("удаление схемы питания", "deleting the power plan"));
 
-    /// <summary>Режим питания Windows («Лучшая производительность» и т. п.), который накладывается поверх схемы.</summary>
+    /// <summary>The Windows power mode ("Best performance" and so on), which lies on top of the plan.</summary>
     public static Guid GetOverlay()
     {
         try { return PowerGetActualOverlayScheme(out Guid g) == 0 ? g : Guid.Empty; }
@@ -142,15 +123,13 @@ internal static class PowerPlan
         get { try { return IsPwrHibernateAllowed(); } catch { return false; } }
     }
 
-    public static bool Hibernate() => SetSuspendState(true, false, false);
-
     private static void Check(uint rc, string what)
     {
         if (rc != 0) throw Fail(rc, what);
     }
 
     private static InvalidOperationException Fail(uint rc, string what) =>
-        new($"{what}: {new Win32Exception((int)rc).Message} (код {rc})");
+        new($"{what}: {new Win32Exception((int)rc).Message} ({Loc.T("код", "code")} {rc})");
 
     [DllImport("powrprof.dll")] private static extern uint PowerGetActiveScheme(IntPtr root, out IntPtr guidPtr);
     [DllImport("powrprof.dll")] private static extern uint PowerSetActiveScheme(IntPtr root, ref Guid scheme);
@@ -170,13 +149,6 @@ internal static class PowerPlan
     [DllImport("powrprof.dll")]
     [return: MarshalAs(UnmanagedType.U1)]
     private static extern bool IsPwrHibernateAllowed();
-
-    [DllImport("powrprof.dll", SetLastError = true)]
-    [return: MarshalAs(UnmanagedType.U1)]
-    private static extern bool SetSuspendState(
-        [MarshalAs(UnmanagedType.U1)] bool hibernate,
-        [MarshalAs(UnmanagedType.U1)] bool force,
-        [MarshalAs(UnmanagedType.U1)] bool wakeupEventsDisabled);
 
     [DllImport("kernel32.dll")] private static extern IntPtr LocalFree(IntPtr mem);
 }

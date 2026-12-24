@@ -1,7 +1,8 @@
 <Window x:Class="UpsMode.MainWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="Режим ИБП" Icon="app.ico"
+        xmlns:l="clr-namespace:UpsMode"
+        Title="{l:T Ru='Режим ИБП', En='UPS Mode'}" Icon="app.ico"
         Width="460" SizeToContent="Height" ResizeMode="CanMinimize"
         WindowStartupLocation="CenterScreen"
         Background="{StaticResource Bg}"
@@ -9,11 +10,18 @@
         FontFamily="{StaticResource Body}" FontSize="13.5"
         UseLayoutRounding="True" TextOptions.TextFormattingMode="Display">
 
-    <Border Background="{StaticResource Bg}" Padding="20,18,20,18">
-    <StackPanel>
+    <!-- On a small screen the window is as high as the screen allows, and the rest scrolls -->
+    <ScrollViewer x:Name="Scroll" VerticalScrollBarVisibility="Auto" Focusable="False" Background="{StaticResource Bg}">
+    <StackPanel Margin="20,18,20,18">
 
-        <!-- Заголовок и состояние -->
-        <TextBlock Text="Режим ИБП" FontFamily="{StaticResource Display}" FontSize="22" FontWeight="SemiBold"/>
+        <!-- Title, language and state -->
+        <DockPanel>
+            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                <Button x:Name="EnBtn" Style="{StaticResource BtnSmall}" Content="EN" Click="OnEnglish" AutomationProperties.Name="English"/>
+                <Button x:Name="RuBtn" Style="{StaticResource BtnSmall}" Content="RU" Click="OnRussian" AutomationProperties.Name="Русский" Margin="4,0,0,0"/>
+            </StackPanel>
+            <TextBlock Text="{l:T Ru='Режим ИБП', En='UPS Mode'}" FontFamily="{StaticResource Display}" FontSize="22" FontWeight="SemiBold"/>
+        </DockPanel>
         <DockPanel Margin="0,4,0,16">
             <Ellipse x:Name="StatusDot" DockPanel.Dock="Left" Width="8" Height="8" Margin="0,6,8,0" VerticalAlignment="Top"/>
             <TextBlock x:Name="StatusText" Foreground="{StaticResource Soft}" TextWrapping="Wrap"/>
@@ -24,10 +32,10 @@
             <TextBlock x:Name="ConfigWarnText" Foreground="{StaticResource Bad}" TextWrapping="Wrap" FontSize="12.5"/>
         </Border>
 
-        <!-- Потребление -->
+        <!-- Power use -->
         <Border Style="{StaticResource Card}" Margin="0,0,0,12">
             <StackPanel>
-                <TextBlock Text="Потребление сейчас" Style="{StaticResource SectionTitle}"/>
+                <TextBlock Text="{l:T Ru='Потребление сейчас', En='Power use now'}" Style="{StaticResource SectionTitle}"/>
                 <Grid>
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition/>
@@ -35,68 +43,67 @@
                         <ColumnDefinition/>
                     </Grid.ColumnDefinitions>
                     <StackPanel Grid.Column="0">
-                        <TextBlock Text="Процессор" Style="{StaticResource Caption}"/>
+                        <TextBlock Text="{l:T Ru='Процессор', En='Processor'}" Style="{StaticResource Caption}"/>
                         <TextBlock x:Name="CpuValue" Text="—" Style="{StaticResource MeterValue}"/>
                         <TextBlock x:Name="CpuSub" Style="{StaticResource Caption}"/>
                     </StackPanel>
                     <StackPanel Grid.Column="1">
-                        <TextBlock Text="Видеокарта" Style="{StaticResource Caption}"/>
+                        <TextBlock Text="{l:T Ru='Видеокарта', En='Graphics card'}" Style="{StaticResource Caption}"/>
                         <TextBlock x:Name="GpuValue" Text="—" Style="{StaticResource MeterValue}"/>
                         <TextBlock x:Name="GpuSub" Style="{StaticResource Caption}"/>
                     </StackPanel>
                     <StackPanel Grid.Column="2">
-                        <TextBlock Text="Вместе" Style="{StaticResource Caption}"/>
+                        <TextBlock Text="{l:T Ru='Вместе', En='Together'}" Style="{StaticResource Caption}"/>
                         <TextBlock x:Name="TotalValue" Text="—" Style="{StaticResource MeterValue}" Foreground="{StaticResource Accent}"/>
                         <TextBlock x:Name="TotalSub" Style="{StaticResource Caption}"/>
                     </StackPanel>
                 </Grid>
-                <TextBlock Text="Без монитора, диска и остального — только то, что видят датчики."
+                <TextBlock Text="{l:T Ru='Без монитора, дисков и остального: только то, что видят датчики.', En='Without the monitor, disks and the rest: only what the sensors see.'}"
                            Style="{StaticResource Caption}" Margin="0,10,0,0" TextWrapping="Wrap"/>
             </StackPanel>
         </Border>
 
-        <!-- Режим экономии -->
+        <!-- Power saving -->
         <Border Style="{StaticResource Card}" Margin="0,0,0,12">
             <StackPanel>
                 <TextBlock x:Name="ProfileTitle" FontSize="16" FontWeight="SemiBold"/>
                 <TextBlock x:Name="ProfileHint" Style="{StaticResource Caption}" Margin="0,2,0,12" TextWrapping="Wrap"/>
                 <StackPanel x:Name="ProfileLines" Margin="0,0,0,14"/>
-                <Button x:Name="ApplyBtn" Style="{StaticResource BtnAccent}" Content="Включить экономию" Click="OnApply"/>
-                <Button x:Name="RestoreBtn" Style="{StaticResource BtnGood}" Content="Вернуть как было" Click="OnRestore" Visibility="Collapsed"/>
+                <Button x:Name="ApplyBtn" Style="{StaticResource BtnAccent}" Content="{l:T Ru='Включить экономию', En='Turn on power saving'}" Click="OnApply"/>
+                <Button x:Name="RestoreBtn" Style="{StaticResource BtnGood}" Content="{l:T Ru='Вернуть как было', En='Restore everything'}" Click="OnRestore" Visibility="Collapsed"/>
             </StackPanel>
         </Border>
 
-        <!-- Выключение -->
+        <!-- Turning off -->
         <Border Style="{StaticResource Card}">
             <StackPanel>
-                <TextBlock Text="Выключить ПК" FontSize="16" FontWeight="SemiBold"/>
-                <TextBlock Style="{StaticResource Caption}" Margin="0,2,0,14" TextWrapping="Wrap"
-                           Text="Гибернация сохранит всё открытое: включите ПК, когда дадут свет, — и всё будет на месте. Из онлайн-игр всё равно выкинет."/>
+                <TextBlock Text="{l:T Ru='Выключить ПК', En='Turn off the PC'}" FontSize="16" FontWeight="SemiBold"/>
+                <TextBlock x:Name="PowerOffHint" Style="{StaticResource Caption}" Margin="0,2,0,14" TextWrapping="Wrap"/>
                 <Grid>
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition/>
                         <ColumnDefinition Width="10"/>
                         <ColumnDefinition/>
                     </Grid.ColumnDefinitions>
-                    <Button x:Name="HibernateBtn" Grid.Column="0" Style="{StaticResource Btn}" Content="Гибернация" Click="OnHibernate"/>
-                    <Button x:Name="ShutdownBtn" Grid.Column="2" Style="{StaticResource Btn}" Content="Выключить" Click="OnShutdown"/>
+                    <Button x:Name="HibernateBtn" Grid.Column="0" Style="{StaticResource Btn}" Content="{l:T Ru='Гибернация', En='Hibernate'}" Click="OnHibernate"/>
+                    <Button x:Name="ShutdownBtn" Grid.Column="2" Style="{StaticResource Btn}" Content="{l:T Ru='Выключить', En='Shut down'}" Click="OnShutdown"/>
                 </Grid>
             </StackPanel>
         </Border>
 
-        <!-- Журнал и настройки -->
+        <!-- Log and settings -->
         <DockPanel Margin="0,10,0,0" LastChildFill="False">
-            <Button x:Name="LogToggle" DockPanel.Dock="Left" Style="{StaticResource BtnGhost}" Padding="4,6" Content="Показать журнал" Click="OnToggleLog"/>
-            <Button DockPanel.Dock="Right" Style="{StaticResource BtnGhost}" Padding="4,6" Content="Настройки" Click="OnSettings"/>
+            <Button x:Name="LogToggle" DockPanel.Dock="Left" Style="{StaticResource BtnGhost}" Padding="4,6" Click="OnToggleLog"/>
+            <Button DockPanel.Dock="Right" Style="{StaticResource BtnGhost}" Padding="4,6" Content="{l:T Ru='Настройки', En='Settings'}" Click="OnSettings"/>
         </DockPanel>
         <Border x:Name="LogBox" Visibility="Collapsed" Margin="0,4,0,0" Padding="12,10" CornerRadius="8"
                 Background="{StaticResource Surface}" BorderBrush="{StaticResource Line}" BorderThickness="1">
             <ScrollViewer x:Name="LogScroll" MaxHeight="170" VerticalScrollBarVisibility="Auto">
                 <TextBlock x:Name="LogText" TextWrapping="Wrap" FontFamily="Cascadia Mono, Consolas" FontSize="11.5"
-                           Foreground="{StaticResource Soft}" Text="Пока ничего не делалось."/>
+                           Foreground="{StaticResource Soft}"/>
             </ScrollViewer>
         </Border>
 
     </StackPanel>
-    </Border>
+    </ScrollViewer>
 </Window>

@@ -1,0 +1,42 @@
+{
+  "profileId": "write",
+  "profileName": "Дописать",
+  "appliedAt": "2026-11-20T18:42:00.0000000+00:00",
+  "originalScheme": "8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c",
+  "originalOverlay": "ded574b5-45a0-4f42-8737-46345c09c238",
+  "displays": [
+    {
+      "brightness": 70,
+      "detached": false,
+      "device": "\\\\.\\DISPLAY1",
+      "monitorId": "AAA0001\\1",
+      "name": "Основной монитор (Studio 27)",
+      "primary": true,
+      "x": 0,
+      "y": 0,
+      "width": 2560,
+      "height": 1440,
+      "hz": 165,
+      "bpp": 32,
+      "orientation": 0
+    },
+    {
+      "brightness": 80,
+      "detached": false,
+      "device": "\\\\.\\DISPLAY2",
+      "monitorId": "BBB0002\\2",
+      "name": "Второй монитор (Office 24)",
+      "primary": false,
+      "x": 2560,
+      "y": 200,
+      "width": 1920,
+      "height": 1080,
+      "hz": 75,
+      "bpp": 32,
+      "orientation": 0
+    }
+  ],
+  "closedApps": [],
+  "gpuOriginalLimitW": 200,
+  "baselineW": 79
+}

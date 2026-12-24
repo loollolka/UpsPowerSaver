@@ -3,19 +3,12 @@ using System.Text;
 
 namespace UpsMode.Native;
 
-internal sealed record GpuInfo(
-    string Name, double PowerW, int UtilPercent,
-    double LimitW, double DefaultLimitW, double MinLimitW, double MaxLimitW);
-
 /// <summary>
-/// Видеокарта NVIDIA через nvml.dll (ставится вместе с драйвером; та же библиотека, что у nvidia-smi).
-/// Читать можно без прав, менять лимит мощности — только от администратора.
+/// The first NVIDIA card through nvml.dll (comes with the driver, the same library that nvidia-smi uses).
+/// Anyone may read, only an administrator may change the power limit.
 /// </summary>
-internal static class Nvml
+internal static partial class Nvml
 {
-    public const int NoPermission = 4;
-    public const int Unavailable = 100;
-
     private static readonly object Gate = new();
     private static bool _tried, _ok;
     private static IntPtr _device;
@@ -64,7 +57,7 @@ internal static class Nvml
         catch { return null; }
     }
 
-    /// <summary>Возвращает код NVML: 0 — успех, 4 — нет прав.</summary>
+    /// <summary>Returns the NVML code: 0 is success, 4 is no permission.</summary>
     public static int SetLimit(double watts)
     {
         if (!Init()) return Unavailable;

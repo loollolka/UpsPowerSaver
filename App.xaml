@@ -7,7 +7,7 @@
         <FontFamily x:Key="Body">Segoe UI Variable Text, Segoe UI</FontFamily>
         <FontFamily x:Key="Display">Segoe UI Variable Display, Segoe UI</FontFamily>
 
-        <!-- Тёмная палитра: свет выключен, окно не должно слепить. Один акцент — янтарный. -->
+        <!-- Dark palette: the lights are out, the window must not dazzle. One accent, amber. -->
         <SolidColorBrush x:Key="Bg" Color="#14161A"/>
         <SolidColorBrush x:Key="Surface" Color="#1B1E24"/>
         <SolidColorBrush x:Key="Raised" Color="#272B33"/>
@@ -47,7 +47,7 @@
             <Setter Property="Margin" Value="0,2,0,2"/>
         </Style>
 
-        <!-- Кнопки -->
+        <!-- Buttons -->
         <Style x:Key="Btn" TargetType="Button">
             <Setter Property="Foreground" Value="{StaticResource Ink}"/>
             <Setter Property="Background" Value="{StaticResource Raised}"/>
@@ -112,7 +112,7 @@
             <Setter Property="Foreground" Value="{StaticResource Soft}"/>
         </Style>
 
-        <!-- Тонкая полоса прокрутки вместо светлой стандартной -->
+        <!-- A thin scroll bar instead of the light standard one -->
         <Style x:Key="SlimThumb" TargetType="Thumb">
             <Setter Property="Template">
                 <Setter.Value>

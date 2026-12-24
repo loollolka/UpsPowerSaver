@@ -3,8 +3,9 @@ using System.Runtime.InteropServices;
 namespace UpsMode.Native;
 
 /// <summary>
-/// Мощность процессора (встроенный датчик RAPL — Windows отдаёт его счётчиком «Energy Meter»)
-/// и общая загрузка. Читается штатными счётчиками производительности, без драйверов.
+/// Processor power (the built-in RAPL sensor, which Windows gives as the "Energy Meter" counter)
+/// and the total load. Read through the standard performance counters, without drivers.
+/// Many PCs do not have that counter: then there are no watts.
 /// </summary>
 internal sealed class CpuSensors : IDisposable
 {
@@ -31,11 +32,11 @@ internal sealed class CpuSensors : IDisposable
 
     public bool HasPower => _hasPower;
 
-    /// <summary>Ватты и проценты за время с прошлого вызова. Первый вызов сразу после создания даёт null.</summary>
+    /// <summary>Watts and percent since the previous call. The first call right after creation gives null.</summary>
     public (double? PowerW, double? LoadPercent) Read()
     {
         if (_query == IntPtr.Zero || PdhCollectQueryData(_query) != 0) return (null, null);
-        double? power = _hasPower ? Value(_power) / 1000.0 : null;   // счётчик в милливаттах
+        double? power = _hasPower ? Value(_power) / 1000.0 : null;   // the counter is in milliwatts
         double? load = _hasLoad ? Value(_load) : null;
         return (power, load);
     }

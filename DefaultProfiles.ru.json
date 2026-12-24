@@ -1,0 +1,83 @@
+// Настройки программы «Режим ИБП».
+// Файл можно править в Блокноте: программа перечитает его, когда вы вернётесь в её окно.
+// Если в файле ошибка, программа возьмёт встроенные настройки и напишет об этом.
+//
+// Окно работает с первым профилем из списка. Остальные включаются из командной строки
+// или ярлыком: UpsMode.exe --apply <id>
+//
+// Поля профиля:
+//   id                  - короткое имя для командной строки
+//   name, hint          - заголовок и строка под ним в окне
+//   cpuBoost            - true/false: оставить ли процессору турбо-разгон (false заметно экономит)
+//   cpuMaxPercent       - потолок частоты процессора, 30-100 %
+//   cpuEpp              - 0-100: насколько неохотно процессор разгоняется (100 = максимум экономии)
+//   gpuPowerLimitW      - лимит мощности видеокарты в ваттах, только NVIDIA (страховка от тяжёлой нагрузки).
+//                         Windows спросит права администратора. null = не трогать.
+//                         Программа только понижает лимит. Меньше минимума карты поставить нельзя: тогда
+//                         программа поставит этот минимум (его показывает UpsMode.exe --status)
+//   primaryBrightness   - яркость основного монитора, 0-100 %; null = не трогать.
+//                         Работает, если монитор отвечает по DDC/CI (экраны ноутбуков не отвечают)
+//   primaryRefreshHz    - частота основного монитора, Гц; null = не трогать
+//   secondary           - "off": отключить остальные мониторы, "keep": оставить
+//   secondaryBrightness - яркость остальных мониторов, 0-100 %; null = не трогать
+//   secondaryRefreshHz  - частота остальных мониторов, Гц; null = не трогать
+//   closeApps           - какие программы из списка apps закрыть (названия как в apps);
+//                         [] = ничего не закрывать. Пример: ["Wallpaper Engine", "Discord"]
+//   screenOffMin        - через сколько минут простоя гасить экран; null = как было
+//   hibernateIdleMin    - через сколько минут простоя уйти в гибернацию; null = никогда
+//
+// Поля списка apps:
+//   processes           - имена процессов без .exe
+//   mode                - "kill": закрыть и запустить снова при возврате;
+//                         "command": не закрывать, а дать команду (closeArgs / reopenArgs)
+//   closeArgs           - для "kill": аргументы для вежливого выхода (у Steam это -shutdown)
+//   relaunch            - для "kill": false = не запускать снова
+//   keepIfSteamGameRunning - не закрывать, пока в Steam запущена игра
+{
+  // Пока экономия включена, программа открывается при входе в Windows и напоминает вернуть всё как было
+  "remindAfterReboot": true,
+
+  "apps": [
+    {
+      "name": "Wallpaper Engine",
+      "processes": ["wallpaper64", "wallpaper32"],
+      "mode": "command",
+      "closeArgs": "-control stop",
+      "reopenArgs": "-control play"
+    },
+    {
+      "name": "Steam",
+      "processes": ["steam"],
+      "mode": "kill",
+      "closeArgs": "-shutdown",
+      "relaunch": true,
+      "keepIfSteamGameRunning": true
+    },
+    {
+      "name": "Discord",
+      "processes": ["Discord"],
+      "mode": "kill",
+      "relaunch": true
+    }
+  ],
+
+  "profiles": [
+    {
+      "id": "write",
+      "name": "Дописать",
+      "hint": "Доделать работу, пока ИБП держит",
+      "cpuBoost": false,
+      "cpuMaxPercent": 70,
+      "cpuEpp": 80,
+      "gpuPowerLimitW": 100,
+      "primaryBrightness": null,
+      "primaryRefreshHz": 60,
+      "secondary": "keep",
+      "secondaryBrightness": null,
+      "secondaryRefreshHz": null,
+      "closeApps": [],
+      "screenOffMin": 5,
+      "hibernateIdleMin": 10
+    }
+  ]
+}

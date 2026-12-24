@@ -1,30 +1,42 @@
-using System.ComponentModel;
-using System.Diagnostics;
 using System.Globalization;
 using System.Text;
 using System.Text.Json;
-using Microsoft.Win32;
+using System.Text.Json.Serialization;
+using System.Text.RegularExpressions;
 using UpsMode.Native;
 
 namespace UpsMode;
 
 internal sealed record ProfileLine(string Label, string Value);
 
+/// <summary>What this PC has and can do right now. The window promises only that.</summary>
+/// <param name="Brightness">Monitors that answer over DDC/CI; null: not asked yet.</param>
+internal sealed record PcFacts(
+    GpuInfo? Gpu, bool CanHibernate, List<DisplayInfo> Displays, IReadOnlyDictionary<string, Brightness>? Brightness = null);
+
 internal sealed class SavedDisplay : DisplayInfo
 {
-    /// <summary>Яркость до включения профиля, %. null — монитор не отвечает по DDC/CI.</summary>
+    /// <summary>Brightness before the profile was turned on, %. null: the monitor does not answer over DDC/CI.</summary>
     public int? Brightness { get; set; }
 
-    /// <summary>Монитор отключён от рабочего стола этой программой.</summary>
+    /// <summary>This program has turned the monitor off, and it is not back yet.</summary>
     public bool Detached { get; set; }
 
     public static SavedDisplay From(DisplayInfo d, int? brightness) => new()
     {
-        Device = d.Device, MonitorId = d.MonitorId, Primary = d.Primary,
-        Name = (d.Primary ? "Основной монитор" : "Второй монитор") + $" ({d.Name})",
+        Device = d.Device, MonitorId = d.MonitorId, Name = d.Name, Primary = d.Primary,
         X = d.X, Y = d.Y, Width = d.Width, Height = d.Height, Hz = d.Hz, Bpp = d.Bpp,
         Orientation = d.Orientation, Brightness = brightness
     };
+
+    /// <summary>Version 1.0 saved the label instead of the model: "Основной монитор (model)". Only the model is kept.</summary>
+    public void ReadNameOf10()
+    {
+        foreach (string label in new[] { "Основной монитор (", "Второй монитор (" })
+            if (Name.StartsWith(label, StringComparison.Ordinal) && Name.EndsWith(')'))
+                Name = Name[label.Length..^1];
+        if (Regex.IsMatch(Name, @"^Монитор \d+$")) Name = "";   // 1.0 called a monitor so when it did not tell its model
+    }
 }
 
 internal sealed class SavedApp
@@ -36,7 +48,7 @@ internal sealed class SavedApp
     public string? ReopenArgs { get; set; }
 }
 
-/// <summary>Всё, что было до включения профиля. Лежит в state.json, пока профиль включён.</summary>
+/// <summary>Everything as it was before a profile was turned on. Lies in state.json while the profile is on.</summary>
 internal sealed class SavedState
 {
     public string ProfileId { get; set; } = "";
@@ -48,32 +60,48 @@ internal sealed class SavedState
     public List<SavedApp> ClosedApps { get; set; } = [];
     public double? GpuOriginalLimitW { get; set; }
     public double? BaselineW { get; set; }
+
+    [JsonIgnore] public string ProfileTitle => Profile.Shown(ProfileName);
 }
 
 /// <summary>
-/// Включает профиль экономии и возвращает всё обратно.
+/// Turns a power saving profile on and restores everything.
 ///
-/// Главное правило: перед первым изменением исходное состояние записывается в state.json,
-/// поэтому вернуть «как было» можно и после перезапуска программы, и после перезагрузки ПК.
-/// Каждый шаг выполняется отдельно: если один не удался, остальные всё равно применяются,
-/// а причина попадает в журнал.
+/// The main rule: the original state is written to state.json before the first change, so everything can be
+/// restored even after the program or the PC was restarted. While that file exists nobody writes another
+/// "original state" over it, no matter how many times and from where a profile is turned on.
+/// Every step runs on its own: if one fails, the others are still done, and the reason goes to the log.
 /// </summary>
 internal sealed class Engine
 {
-    private const string SchemeName = "Режим ИБП";
-    private const string SchemeNote = "Временная схема программы «Режим ИБП». Удаляется при возврате в обычный режим.";
-    private const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
-    private const string RunValue = "UpsMode";
-
     private readonly object _gate = new();
+    private DateTime _stateStamp;   // when state.json was written, as far as this copy of the program knows
+    private bool _stateOnDisk;
 
-    public Engine(bool dryRun = false)
+    /// <summary>Waiting for monitors to switch over. The tests do not wait.</summary>
+    internal static Action<int> Pause = Thread.Sleep;
+
+    /// <summary>One change at a time in the whole Windows session, see <see cref="Exclusively"/>.</summary>
+    internal static string GateName = @"Local\UpsMode.Changing";
+
+    public Engine(bool dryRun = false, string? dataDir = null)
     {
         DryRun = dryRun;
-        DataDir = ResolveDataDir(dryRun);
+        DataDir = dataDir ?? ResolveDataDir(dryRun);
+        Language = AppSettings.ReadLanguage(DataDir);
     }
 
-    /// <summary>Режим «только план»: всё читает, но ничего не меняет и не пишет на диск.</summary>
+    /// <summary>The usual start: the saved language (or --lang for this run), then settings and state from the disk.</summary>
+    public static Engine Open(bool dryRun, Action<string>? log = null, string? dataDir = null)
+    {
+        var engine = new Engine(dryRun, dataDir);
+        if (log != null) engine.Logged += log;
+        Loc.Set(Loc.OneRun ?? engine.Language);
+        engine.Load();
+        return engine;
+    }
+
+    /// <summary>"Only a plan": reads everything, but changes nothing and writes nothing to the disk.</summary>
     public bool DryRun { get; }
 
     public string DataDir { get; }
@@ -81,120 +109,262 @@ internal sealed class Engine
     public string LogPath => Path.Combine(DataDir, "upsmode.log");
     private string StatePath => Path.Combine(DataDir, "state.json");
 
+    /// <summary>The saved language, "en" or "ru".</summary>
+    public string Language { get; private set; }
+
     public AppConfig Config { get; private set; } = new();
     public SavedState? State { get; private set; }
 
-    /// <summary>Что не так с profiles.json (если программа взяла встроенные профили).</summary>
+    /// <summary>What is wrong with profiles.json (then the built-in profiles are used) or with state.json.</summary>
     public string? ConfigError { get; private set; }
+    public string? StateError { get; private set; }
 
     public event Action<string>? Logged;
 
-    // ------------------------------------------------------------------ загрузка
+    // ------------------------------------------------------------------ loading
 
     public void Load()
     {
+        if (!DryRun && !AppSettings.Exists(DataDir)) SaveLanguage();
         LoadConfig();
-        try
-        {
-            if (File.Exists(StatePath))
-                State = JsonSerializer.Deserialize<SavedState>(File.ReadAllText(StatePath), AppConfig.Json);
-        }
-        catch (Exception e) { Log("Не удалось прочитать state.json: " + e.Message); }
+        LoadState();
     }
 
     public void LoadConfig()
     {
         ConfigError = null;
-        string defaults = AppConfig.DefaultText();
+        string defaults = AppConfig.DefaultText(Language);
         try
         {
-            if (!File.Exists(ProfilesPath) && !DryRun)
-                File.WriteAllText(ProfilesPath, defaults, new UTF8Encoding(true));
+            if (!File.Exists(ProfilesPath) && !DryRun) WriteProfiles(defaults);
             Config = AppConfig.Parse(File.Exists(ProfilesPath) ? File.ReadAllText(ProfilesPath) : defaults);
         }
         catch (Exception e)
         {
-            ConfigError = "В profiles.json ошибка, взяты встроенные профили: " + e.Message;
+            ConfigError = Loc.T("В profiles.json ошибка, взяты встроенные профили: ", "There is an error in profiles.json, the built-in profiles are used: ") + e.Message;
             Config = AppConfig.Parse(defaults);
         }
     }
 
-    /// <summary>Только для снимка окна: показать, как выглядит включённый профиль, ничего не меняя.</summary>
+    /// <summary>
+    /// Remembers the language. If the person has not edited profiles.json, it is written again with the
+    /// explanations in that language; an edited file is never touched.
+    /// </summary>
+    public void SetLanguage(string code)
+    {
+        Language = code;
+        Loc.Set(code);
+        if (!DryRun)
+        {
+            SaveLanguage();
+            try
+            {
+                if (File.Exists(ProfilesPath) && AppConfig.IsBuiltIn(File.ReadAllText(ProfilesPath)))
+                    WriteProfiles(AppConfig.DefaultText(code));
+            }
+            catch { }   // the file stays in the other language
+        }
+        LoadConfig();
+    }
+
+    private void SaveLanguage()
+    {
+        try { AppSettings.WriteLanguage(DataDir, Language); }
+        catch (Exception e) { Log(Loc.T("  ! не удалось сохранить язык: ", "  ! the language could not be saved: ") + e.Message); }
+    }
+
+    private void WriteProfiles(string text) => File.WriteAllText(ProfilesPath, text, new UTF8Encoding(true));
+
+    /// <summary>
+    /// Looks whether another copy of the program (a shortcut with --apply, for example) has turned a profile on
+    /// or restored everything in the meantime. true: something has changed.
+    /// </summary>
+    public bool RefreshState()
+    {
+        if (StateStamp() == _stateStamp) return false;
+        var before = State;
+        LoadState();
+        return !ReferenceEquals(before, State);
+    }
+
+    private DateTime StateStamp() => File.GetLastWriteTimeUtc(StatePath);   // no file: the year 1601
+
+    private void LoadState()
+    {
+        string? knownError = StateError;
+        void Fail(string error)
+        {
+            StateError = error;
+            if (error != knownError) Log("  ! " + error);
+        }
+
+        _stateStamp = StateStamp();
+        StateError = null;
+        try
+        {
+            if (!File.Exists(StatePath))
+            {
+                // The file was there and is gone: another copy has restored everything. If it was never written
+                // (the disk is full), then what is in memory is the only record of the original state.
+                if (_stateOnDisk) State = null;
+                _stateOnDisk = false;
+                return;
+            }
+
+            using var file = new FileStream(StatePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            var st = JsonSerializer.Deserialize<SavedState>(file, AppConfig.Json) ?? throw new JsonException("null");
+            foreach (var d in st.Displays) d.ReadNameOf10();
+            State = st;
+            _stateOnDisk = true;
+        }
+        catch (JsonException)
+        {
+            if (!DryRun)
+            {
+                try { File.Move(StatePath, StatePath + ".bad", true); } catch { }
+                _stateStamp = StateStamp();
+            }
+            Fail(Loc.T("Файл state.json испорчен, поэтому неизвестно, как было до экономии. Он отложен как state.json.bad.",
+                "state.json is damaged, so the settings from before power saving are not known. The file was put aside as state.json.bad."));
+        }
+        catch (Exception e)
+        {
+            _stateStamp = default;   // try again next time
+            Fail(Loc.T("Не удалось прочитать state.json: ", "state.json could not be read: ") + e.Message);
+        }
+    }
+
+    /// <summary>Only for a picture of the window: what a profile that is on looks like. Changes nothing.</summary>
     public void FakeActive(string profileId)
     {
         if (!DryRun) return;
         var p = Config.Profiles.FirstOrDefault(x => x.Id.Equals(profileId, StringComparison.OrdinalIgnoreCase));
         if (p == null) return;
-        State = new SavedState
-        {
-            ProfileId = p.Id, ProfileName = p.Name, AppliedAt = DateTime.Now.AddMinutes(-12), BaselineW = 104
-        };
+        State = new SavedState { ProfileId = p.Id, ProfileName = p.Name, AppliedAt = DateTime.Now.AddMinutes(-12), BaselineW = 104 };
     }
 
-    // ------------------------------------------------------------------ описание профиля
+    // ------------------------------------------------------------------ what a profile does, for the window
 
-    public static List<ProfileLine> Describe(Profile p)
+    /// <summary>The lines of the card. They say what will really happen on this PC, not what the profile wishes.</summary>
+    public List<ProfileLine> Describe(Profile p, PcFacts pc)
     {
         var lines = new List<ProfileLine>();
 
-        string cpu = p.CpuBoost ? "с турбо" : "без турбо";
-        if (p.CpuMaxPercent < 100) cpu += $", не выше {p.CpuMaxPercent} %";
-        lines.Add(new("Процессор", cpu));
+        string cpu = p.CpuBoost ? Loc.T("с турбо", "turbo on") : Loc.T("без турбо", "turbo off");
+        if (p.CpuMaxPercent < 100) cpu += Loc.T($", не выше {p.CpuMaxPercent} %", $", at most {p.CpuMaxPercent}%");
+        lines.Add(new(Loc.T("Процессор", "Processor"), cpu));
 
-        if (p.GpuPowerLimitW is int g) lines.Add(new("Видеокарта", $"лимит {g} Вт, спросит права"));
+        if (p.GpuPowerLimitW is int want) lines.Add(new(Loc.T("Видеокарта", "Graphics card"), DescribeGpu(want, pc.Gpu)));
 
-        var main = new List<string>();
-        if (p.PrimaryBrightness is int b) main.Add($"яркость {b} %");
-        if (p.PrimaryRefreshHz is int hz) main.Add($"{hz} Гц");
-        if (main.Count > 0) lines.Add(new("Монитор", string.Join(", ", main)));
+        // While a profile is on, the monitors as they were before it: a monitor that was turned off is not on the desktop now.
+        List<DisplayInfo> monitors = State is { Displays.Count: > 0 } st ? [.. st.Displays] : pc.Displays;
 
-        if (p.SecondaryOff) lines.Add(new("Второй монитор", "выключить"));
-        else
+        string main = DescribeMonitors(monitors.Where(d => d.Primary), p.PrimaryBrightness, p.PrimaryRefreshHz, pc);
+        if (main.Length > 0) lines.Add(new(Loc.T("Монитор", "Monitor"), main));
+
+        var others = monitors.Where(d => !d.Primary).ToList();
+        if (p.SecondaryOff || p.SecondaryBrightness != null || p.SecondaryRefreshHz != null)
         {
-            var second = new List<string>();
-            if (p.SecondaryBrightness is int sb) second.Add($"яркость {sb} %");
-            if (p.SecondaryRefreshHz is int shz) second.Add($"{shz} Гц");
-            if (second.Count > 0) lines.Add(new("Второй монитор", string.Join(", ", second)));
+            lines.Add(new(Loc.T("Второй монитор", "Second monitor"),
+                others.Count == 0 ? Loc.T("не подключён", "not connected")
+                : p.SecondaryOff ? Loc.T("выключить", "turn off")
+                : DescribeMonitors(others, p.SecondaryBrightness, p.SecondaryRefreshHz, pc)));
         }
 
-        if (p.CloseApps.Count > 0) lines.Add(new("Закрыть", string.Join(", ", p.CloseApps)));
+        if (p.CloseApps.Count > 0) lines.Add(new(Loc.T("Закрыть", "Close"), string.Join(", ", p.CloseApps)));
 
         var idle = new List<string>();
-        if (p.ScreenOffMin is int s) idle.Add($"экран гаснет через {s} мин");
-        if (p.HibernateIdleMin is int h) idle.Add($"гибернация через {h} мин");
-        if (idle.Count > 0) lines.Add(new("Без дела", string.Join(", ", idle)));
+        if (p.ScreenOffMin is int s) idle.Add(Loc.T($"экран гаснет через {s} мин", $"screen off after {s} min"));
+        if (p.HibernateIdleMin is int h)
+            idle.Add(pc.CanHibernate
+                ? Loc.T($"гибернация через {h} мин", $"hibernate after {h} min")
+                : Loc.T("без гибернации, она выключена в Windows", "no hibernation, it is off in Windows"));
+        if (idle.Count > 0) lines.Add(new(Loc.T("Без дела", "When idle"), string.Join(", ", idle)));
 
         return lines;
     }
 
-    // ------------------------------------------------------------------ включить профиль
-
-    public void Apply(Profile p, double? baselineW = null)
+    private string DescribeGpu(int want, GpuInfo? g)
     {
-        lock (_gate)
-        {
-            Log(DryRun ? $"План профиля «{p.Name}» (ничего не меняю):" : $"Включаю профиль «{p.Name}»");
+        if (g == null) return Loc.T("без изменений, карты NVIDIA нет", "no change, there is no NVIDIA card");
+        if (!g.CanLimit) return Loc.T("без изменений, лимит этой карты не меняется", "no change, this card has a fixed limit");
+        if (State != null) return Loc.T($"лимит {g.LimitW:0} Вт", $"limit {g.LimitW:0} W");
 
-            var st = State ?? Capture(baselineW);
-            st.ProfileId = p.Id;
-            st.ProfileName = p.Name;
-            st.AppliedAt = DateTime.Now;
-            if (!DryRun)
-            {
-                State = st;
-                SaveState();   // сначала запомнить «как было», и только потом что-то менять
-                if (Config.RemindAfterReboot) SetAutostart(true);
-            }
-
-            Guarded("электропитание", () => ApplyPowerPlan(p, st));
-            Guarded("программы", () => CloseApps(p, st));
-            Guarded("мониторы", () => ApplyDisplays(p, st));
-            Guarded("видеокарта", () => ApplyGpuLimit(p, st));
-
-            SaveState();
-            Log(DryRun ? "Конец плана." : "Готово. Когда дадут свет — нажмите «Вернуть как было».");
-        }
+        double target = GpuTarget(want, g, g.LimitW);
+        if (target > g.LimitW - 0.5) return Loc.T($"лимит останется {g.LimitW:0} Вт", $"limit stays at {g.LimitW:0} W");
+        string text = Loc.T($"лимит {target:0} Вт", $"limit {target:0} W");
+        return AdminHelper.AlreadyAdmin ? text : text + Loc.T(", спросит права", ", asks for admin rights");
     }
+
+    private static string DescribeMonitors(IEnumerable<DisplayInfo> monitors, int? brightness, int? hz, PcFacts pc)
+    {
+        var list = monitors.ToList();
+        var parts = new List<string>();
+        if (brightness is int b)
+        {
+            bool answers = pc.Brightness == null || list.Any(d => pc.Brightness.ContainsKey(d.Device) || d is SavedDisplay { Brightness: not null });
+            parts.Add(answers
+                ? Loc.T($"яркость {b} %", $"brightness {b}%")
+                : Loc.T("яркость только его кнопками", "brightness only with its own buttons"));
+        }
+        if (hz is int wanted)
+        {
+            var rates = list.Select(d => TargetHz(d, d, wanted)).Distinct().ToList();
+            string rate = rates.Count == 0 ? wanted.ToString() : string.Join("/", rates);
+            parts.Add(Loc.T($"{rate} Гц", $"{rate} Hz"));
+        }
+        return string.Join(", ", parts);
+    }
+
+    /// <summary>The refresh rate for a monitor: what the profile wants, as far as the monitor can, never above the original.</summary>
+    private static int TargetHz(DisplayInfo now, DisplayInfo original, int requested)
+    {
+        var rates = Displays.RefreshRates(now.Device, now.Width, now.Height, now.Bpp);
+        return rates.Count == 0 ? Math.Min(requested, original.Hz) : Displays.PickRefresh(rates, requested, original.Hz);
+    }
+
+    /// <summary>
+    /// The limit to set: what the profile wants, within what the card allows, but never above the limit that was
+    /// there before the program touched it.
+    /// </summary>
+    internal static double GpuTarget(double want, GpuInfo g, double original) =>
+        Math.Min(Math.Clamp(want, g.MinLimitW, g.MaxLimitW), original);
+
+    // ------------------------------------------------------------------ turning a profile on
+
+    public void Apply(Profile p, double? baselineW = null) => Exclusively(() =>
+    {
+        Log(DryRun
+            ? Loc.T($"План профиля «{p.Title}» (ничего не меняю):", $"Plan of “{p.Title}” (nothing is changed):")
+            : Loc.T($"Включаю профиль «{p.Title}»", $"Turning on “{p.Title}”"));
+
+        LoadState();   // a profile may have been turned on from another place: then the original state is already saved
+        if (State == null && !DryRun && File.Exists(StatePath))
+        {
+            Log(Loc.T("  ✗ ничего не меняю, чтобы не потерять запись о том, как было", "  ✗ nothing is changed, so that the record of how it was is not lost"));
+            return;
+        }
+        var st = State ?? Capture(baselineW);
+        st.ProfileId = p.Id;
+        st.ProfileName = p.Name;
+        st.AppliedAt = DateTime.Now;
+        if (!DryRun)
+        {
+            State = st;
+            SaveState();   // first remember how it was, only then change anything
+            if (Config.RemindAfterReboot) Autostart.Set(true);
+        }
+
+        Guarded(Loc.T("электропитание", "power"), () => ApplyPowerPlan(p, st));
+        Guarded(Loc.T("программы", "programs"), () => CloseApps(p, st));
+        Guarded(Loc.T("мониторы", "monitors"), () => ApplyDisplays(p, st));
+        Guarded(Loc.T("видеокарта", "graphics card"), () => ApplyGpuLimit(p, st));
+
+        SaveState();
+        Log(DryRun
+            ? Loc.T("Конец плана.", "End of the plan.")
+            : Loc.T("Готово. Когда дадут свет, нажмите «Вернуть как было».", "Done. When the power is back, press “Restore everything”."));
+    });
 
     private SavedState Capture(double? baselineW)
     {
@@ -203,9 +373,11 @@ internal sealed class Engine
         {
             Guid active = PowerPlan.GetActive();
             if (active != PowerPlan.Ours) st.OriginalScheme = active;
+            else Log(Loc.T("  ! экономия уже включена, но записи о том, как было, здесь нет (её включила копия программы из другой папки?)",
+                "  ! power saving is already on, but there is no record here of how it was (turned on by a copy of the program in another folder?)"));
             st.OriginalOverlay = PowerPlan.GetOverlay();
         }
-        catch (Exception e) { Log("  ! не удалось прочитать текущую схему питания: " + e.Message); }
+        catch (Exception e) { Log(Loc.T("  ! не удалось прочитать текущую схему питания: ", "  ! the current power plan could not be read: ") + e.Message); }
 
         try
         {
@@ -213,21 +385,21 @@ internal sealed class Engine
             foreach (var d in Displays.Enumerate())
                 st.Displays.Add(SavedDisplay.From(d, brightness.TryGetValue(d.Device, out var b) ? b.Percent : null));
         }
-        catch (Exception e) { Log("  ! не удалось опросить мониторы: " + e.Message); }
+        catch (Exception e) { Log(Loc.T("  ! не удалось опросить мониторы: ", "  ! the monitors could not be read: ") + e.Message); }
 
         return st;
     }
 
     private void ApplyPowerPlan(Profile p, SavedState st)
     {
-        var parts = new List<string> { p.CpuBoost ? "турбо оставлен" : "турбо выключен" };
-        if (p.CpuMaxPercent < 100) parts.Add($"частота до {p.CpuMaxPercent} %");
+        var parts = new List<string> { p.CpuBoost ? Loc.T("турбо оставлен", "turbo stays on") : Loc.T("турбо выключен", "turbo off") };
+        if (p.CpuMaxPercent < 100) parts.Add(Loc.T($"частота до {p.CpuMaxPercent} %", $"processor speed up to {p.CpuMaxPercent}%"));
 
-        // Если профиль не задаёт таймер экрана — оставляем тот, что был в исходной схеме.
+        // If the profile sets no screen timer, the one from the original plan stays.
         uint? screenOff = p.ScreenOffMin is int minutes
             ? (uint)minutes * 60
             : PowerPlan.ReadAc(st.OriginalScheme, PowerPlan.SubVideo, PowerPlan.VideoIdle);
-        if (p.ScreenOffMin is int m) parts.Add($"экран гаснет через {m} мин");
+        if (p.ScreenOffMin is int m) parts.Add(Loc.T($"экран гаснет через {m} мин", $"screen off after {m} min"));
 
         uint hibernate = 0;
         if (p.HibernateIdleMin is int h)
@@ -235,14 +407,16 @@ internal sealed class Engine
             if (PowerPlan.CanHibernate)
             {
                 hibernate = (uint)h * 60;
-                parts.Add($"гибернация через {h} мин простоя");
+                parts.Add(Loc.T($"гибернация через {h} мин простоя", $"hibernate after {h} min of no activity"));
             }
-            else Log("  ! гибернация в Windows выключена — автоматическую не ставлю");
+            else Log(Loc.T("  ! гибернация в Windows выключена, автоматическую не ставлю", "  ! hibernation is off in Windows, so no automatic hibernation"));
         }
 
-        Act("Схема питания: " + string.Join(", ", parts), () =>
+        Act(Loc.T("Схема питания: ", "Power plan: ") + string.Join(", ", parts), () =>
         {
-            PowerPlan.EnsureOurs(SchemeName, SchemeNote);
+            PowerPlan.EnsureOurs(Loc.AppName, Loc.T(
+                "Временная схема программы «Режим ИБП». Удаляется при возврате в обычный режим.",
+                "Temporary plan of the program UPS Mode. It is deleted when everything is restored."));
 
             if (p.CpuBoost) PowerPlan.CopyFromBalanced(PowerPlan.SubProcessor, PowerPlan.BoostMode);
             else PowerPlan.Write(PowerPlan.SubProcessor, PowerPlan.BoostMode, 0);
@@ -263,14 +437,14 @@ internal sealed class Engine
 
             if (screenOff is uint seconds) PowerPlan.Write(PowerPlan.SubVideo, PowerPlan.VideoIdle, seconds);
 
-            // Обычный сон на ИБП опасен: батарея сядет — пропадёт всё, что было в памяти.
-            // Поэтому сон выключаем, а вместо него (если задано) — гибернация, она пишет всё на диск.
+            // Ordinary sleep is dangerous on a UPS: when the battery is empty, everything in memory is lost.
+            // So sleep is off, and hibernation (if the profile asks for it) takes its place: it writes everything to the disk.
             PowerPlan.Write(PowerPlan.SubSleep, PowerPlan.StandbyIdle, 0);
             PowerPlan.Write(PowerPlan.SubSleep, PowerPlan.HibernateIdle, hibernate);
 
             PowerPlan.SetActive(PowerPlan.Ours);
 
-            // Режим «Лучшая производительность» перекрыл бы наши настройки — снимаем его на время.
+            // The mode "Best performance" would override these settings, so it is taken off for now.
             if (PowerPlan.GetOverlay() != Guid.Empty) PowerPlan.SetOverlay(Guid.Empty);
         });
     }
@@ -285,22 +459,22 @@ internal sealed class Engine
             var def = Config.Apps.FirstOrDefault(a => a.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
             if (def == null)
             {
-                Log($"  ! «{name}»: такой программы нет в списке apps в profiles.json");
+                Log(Loc.T($"  ! «{name}»: такой программы нет в списке apps в profiles.json", $"  ! “{name}”: there is no such program in the apps list in profiles.json"));
                 continue;
             }
 
             var procs = snapshot
                 .Where(r => r.Session == Procs.CurrentSession && def.Processes.Contains(r.Name, StringComparer.OrdinalIgnoreCase))
                 .ToList();
-            if (procs.Count == 0) continue;   // не запущена — делать нечего
+            if (procs.Count == 0) continue;   // not running, nothing to do
 
             if (def.KeepIfSteamGameRunning && Procs.SteamGameRunning())
             {
-                Log($"  ! {def.Name}: не закрываю — сейчас запущена игра");
+                Log(Loc.T($"  ! {def.Name}: не закрываю, сейчас запущена игра", $"  ! {def.Name}: stays open, a game is running"));
                 continue;
             }
 
-            // Главный процесс — тот, чей родитель не входит в ту же программу.
+            // The main process is the one whose parent does not belong to the same program.
             var pids = procs.Select(r => r.Pid).ToHashSet();
             var root = procs.FirstOrDefault(r => !pids.Contains(r.ParentPid));
             if (root.Pid == 0) root = procs[0];
@@ -308,16 +482,16 @@ internal sealed class Engine
             string? path = Procs.GetPath(root.Pid);
             if (path == null)
             {
-                Log($"  ! {def.Name}: нет доступа к процессу (запущен от администратора?)");
+                Log(Loc.T($"  ! {def.Name}: нет доступа к процессу (запущен от администратора?)", $"  ! {def.Name}: no access to the process (is it running as administrator?)"));
                 continue;
             }
             bool remembered = st.ClosedApps.Any(a => a.Name.Equals(def.Name, StringComparison.OrdinalIgnoreCase));
 
             if (def.IsCommand)
             {
-                Act($"{def.Name}: ставлю на паузу (команда {def.CloseArgs})", () =>
+                Act(Loc.T($"{def.Name}: ставлю на паузу (команда {def.CloseArgs})", $"{def.Name}: pausing (command {def.CloseArgs})"), () =>
                 {
-                    Start(path, def.CloseArgs ?? "");
+                    Procs.Start(path, def.CloseArgs ?? "");
                     if (!remembered)
                         st.ClosedApps.Add(new SavedApp { Name = def.Name, Mode = "command", ExePath = path, ReopenArgs = def.ReopenArgs });
                 });
@@ -325,7 +499,7 @@ internal sealed class Engine
             }
 
             string? commandLine = Procs.GetCommandLine(root.Pid);
-            Act($"{def.Name}: закрываю", () =>
+            Act(Loc.T($"{def.Name}: закрываю", $"{def.Name}: closing"), () =>
             {
                 if (def.Relaunch && !remembered)
                 {
@@ -335,22 +509,22 @@ internal sealed class Engine
 
                 if (!string.IsNullOrWhiteSpace(def.CloseArgs))
                 {
-                    // У программы есть свой вежливый выход — пользуемся им и не убиваем силой.
-                    Start(path, def.CloseArgs);
+                    // The program has its own polite exit: use it and do not end the process by force.
+                    Procs.Start(path, def.CloseArgs);
                     if (!Procs.WaitGone(def.Processes, 15000))
-                        throw new InvalidOperationException("программа ещё закрывается, подождите немного");
+                        throw new InvalidOperationException(Loc.T("программа ещё закрывается, подождите немного", "the program is still closing, wait a little"));
                     return;
                 }
 
                 Procs.Kill(root.Pid);
-                Thread.Sleep(300);
+                Pause(300);
                 foreach (var r in Procs.Snapshot())
                 {
                     if (r.Session == Procs.CurrentSession && def.Processes.Contains(r.Name, StringComparer.OrdinalIgnoreCase))
                         Procs.Kill(r.Pid);
                 }
                 if (!Procs.WaitGone(def.Processes, 3000))
-                    throw new InvalidOperationException("закрыть не удалось (нет прав?)");
+                    throw new InvalidOperationException(Loc.T("закрыть не удалось (нет прав?)", "it could not be closed (no permission?)"));
             });
         }
     }
@@ -361,39 +535,29 @@ internal sealed class Engine
         var now = Displays.Enumerate();
         bool Wanted(SavedDisplay d) => d.Primary || !p.SecondaryOff;
 
-        // 1. Какие мониторы должны быть включены
-        bool topologyChanged = false;
+        // 1. Which monitors should be on
+        bool changed = false;
         foreach (var d in st.Displays)
         {
             var cur = Find(now, d);
             if (cur != null && !Wanted(d))
             {
-                Act($"{d.Name}: выключаю", () =>
+                changed |= Act(Loc.T($"{d.Label}: выключаю", $"{d.Label}: turning off"), () =>
                 {
-                    CheckDisplay(Displays.Detach(cur.Device), "отключение монитора");
+                    CheckDisplay(Displays.Detach(cur.Device), Loc.T("отключение монитора", "turning the monitor off"));
                     d.Detached = true;
-                    topologyChanged = true;
                 });
             }
-            else if (cur == null && Wanted(d) && d.Detached)
-            {
-                Act($"{d.Name}: включаю обратно", () =>
-                {
-                    CheckDisplay(Displays.Attach(d), "включение монитора");
-                    d.Detached = false;
-                    topologyChanged = true;
-                });
-            }
+            else if (cur == null && Wanted(d) && d.Detached) changed |= AttachBack(d);
         }
-        if (topologyChanged && !DryRun)
+        if (changed && !DryRun)
         {
             SaveState();
-            CheckDisplay(Displays.Commit(), "смена набора мониторов");
-            Thread.Sleep(2500);
-            now = Displays.Enumerate();
+            now = CommitDisplays();
+            foreach (var d in st.Displays.Where(d => d.Detached && Wanted(d) && Find(now, d) != null)) d.Detached = false;
         }
 
-        // 2. Яркость — до смены частоты: пока монитор перестраивается, он подтверждает команды, но не выполняет их
+        // 2. Brightness goes before the refresh rate: while a monitor switches over, it confirms commands but does not carry them out
         var ddc = Displays.ReadBrightness();
         foreach (var d in st.Displays.Where(Wanted))
         {
@@ -404,40 +568,41 @@ internal sealed class Engine
             if (d.Brightness == null)
             {
                 if (requested != null)
-                    Log($"  ! {d.Name}: не отвечает на команды яркости (DDC/CI) — убавьте кнопками на мониторе");
+                    Log(Loc.T($"  ! {d.Label}: не отвечает на команды яркости (DDC/CI), убавьте кнопками на мониторе",
+                        $"  ! {d.Label}: does not answer brightness commands (DDC/CI), turn it down with the buttons on the monitor"));
                 continue;
             }
 
-            int target = requested ?? d.Brightness.Value;   // профиль не задаёт яркость — значит, исходная
+            int target = requested ?? d.Brightness.Value;   // the profile sets no brightness: the original one
             int? current = ddc.TryGetValue(cur.Device, out var b) ? b.Percent : null;
             if (current == target) continue;
 
-            Act($"{d.Name}: яркость {(current?.ToString() ?? "?")} → {target} %", () =>
+            Act(BrightnessText(d, current, target), () =>
             {
                 if (!SetBrightnessPatiently(cur.Device, target))
-                    throw new InvalidOperationException("монитор не принял команду — убавьте кнопками на мониторе");
+                    throw new InvalidOperationException(Loc.T("монитор не принял команду, убавьте кнопками на мониторе", "the monitor did not take the command, turn it down with its buttons"));
             });
         }
 
-        // 3. Частота
+        // 3. Refresh rate
         foreach (var d in st.Displays.Where(Wanted))
         {
             var cur = Find(now, d);
             if (cur == null) continue;
 
-            int target = d.Hz;   // профиль не задаёт частоту — значит, исходная
-            if ((d.Primary ? p.PrimaryRefreshHz : p.SecondaryRefreshHz) is int requested)
-                target = Displays.PickRefresh(Displays.RefreshRates(cur.Device, cur.Width, cur.Height, cur.Bpp), requested, d.Hz);
-            if (target == cur.Hz) continue;
+            // The profile sets no rate: the original one
+            int target = (d.Primary ? p.PrimaryRefreshHz : p.SecondaryRefreshHz) is int requested ? TargetHz(cur, d, requested) : d.Hz;
+            if (Math.Abs(target - cur.Hz) <= 1) continue;   // Windows calls 59.94 Hz now "60", now "59"
 
             string note = "";
             if (DryRun)
             {
                 int test = Displays.SetRefresh(cur.Device, target, true);
-                note = test == 0 ? " (драйвер такой режим принимает)" : $" (драйвер против: {Displays.Explain(test)})";
+                note = test == 0
+                    ? Loc.T(" (драйвер такой режим принимает)", " (the driver accepts this mode)")
+                    : Loc.T($" (драйвер против: {Displays.Explain(test)})", $" (the driver objects: {Displays.Explain(test)})");
             }
-            Act($"{d.Name}: частота {cur.Hz} → {target} Гц{note}",
-                () => CheckDisplay(Displays.SetRefresh(cur.Device, target, false), "смена частоты"));
+            Act(RefreshText(d, cur.Hz, target) + note, () => CheckDisplay(Displays.SetRefresh(cur.Device, target, false), Loc.T("смена частоты", "changing the refresh rate")));
         }
     }
 
@@ -445,17 +610,25 @@ internal sealed class Engine
     {
         if (p.GpuPowerLimitW is not int want) return;
         var g = Nvml.Read();
-        if (g == null || double.IsNaN(g.LimitW) || double.IsNaN(g.MinLimitW))
+        if (g is not { CanLimit: true })
         {
-            Log("  ! Видеокарта: лимит мощности недоступен (нужна NVIDIA с драйвером)");
+            Log(g == null
+                ? Loc.T("  ! Видеокарта: лимит мощности не меняю, карты NVIDIA с драйвером нет", "  ! Graphics card: the power limit stays, there is no NVIDIA card with its driver")
+                : Loc.T("  ! Видеокарта: драйвер не даёт менять лимит мощности этой карты", "  ! Graphics card: the driver does not let the power limit of this card change"));
             return;
         }
 
-        double target = Math.Clamp(want, g.MinLimitW, g.MaxLimitW);
-        if (Math.Abs(g.LimitW - target) < 0.5) return;
+        double target = GpuTarget(want, g, st.GpuOriginalLimitW ?? g.LimitW);
+        if (Math.Abs(g.LimitW - target) < 0.5)
+        {
+            Log(Loc.T($"  · Видеокарта: лимит мощности уже {g.LimitW:0} Вт, понижать нечего", $"  · Graphics card: the power limit is already {g.LimitW:0} W, nothing to lower"));
+            return;
+        }
 
-        string note = Math.Abs(target - want) > 0.5 ? $" (меньше {g.MinLimitW:0} Вт эта карта не разрешает)" : "";
-        Act($"Видеокарта: лимит мощности {g.LimitW:0} → {target:0} Вт{note}", () =>
+        string note = target > want + 0.5
+            ? Loc.T($" (меньше {g.MinLimitW:0} Вт эта карта не разрешает)", $" (this card does not go below {g.MinLimitW:0} W)")
+            : "";
+        Act(GpuText(g.LimitW, target) + note, () =>
         {
             st.GpuOriginalLimitW ??= g.LimitW;
             SaveState();
@@ -463,34 +636,34 @@ internal sealed class Engine
         });
     }
 
-    // ------------------------------------------------------------------ вернуть как было
+    // ------------------------------------------------------------------ restoring everything
 
-    public void Restore()
+    public void Restore() => Exclusively(() =>
     {
-        lock (_gate)
+        LoadState();
+        var st = State;
+        if (st == null)
         {
-            var st = State;
-            if (st == null)
-            {
-                Log("Профиль не включён — возвращать нечего.");
-                return;
-            }
-
-            Log("Возвращаю всё как было");
-            Guarded("электропитание", () => RestorePowerPlan(st));
-            Guarded("мониторы", () => RestoreDisplays(st));
-            Guarded("видеокарта", () => RestoreGpuLimit(st));
-            Guarded("программы", () => ReopenApps(st));
-
-            if (!DryRun)
-            {
-                State = null;
-                try { File.Delete(StatePath); } catch { }
-                SetAutostart(false);
-            }
-            Log("Готово — обычный режим.");
+            Log(Loc.T("Профиль не включён, возвращать нечего.", "No profile is on, there is nothing to restore."));
+            return;
         }
-    }
+
+        Log(Loc.T("Возвращаю всё как было", "Restoring everything"));
+        Guarded(Loc.T("электропитание", "power"), () => RestorePowerPlan(st));
+        Guarded(Loc.T("мониторы", "monitors"), () => RestoreDisplays(st));
+        Guarded(Loc.T("видеокарта", "graphics card"), () => RestoreGpuLimit(st));
+        Guarded(Loc.T("программы", "programs"), () => ReopenApps(st));
+
+        if (!DryRun)
+        {
+            State = null;
+            try { File.Delete(StatePath); } catch { }
+            _stateOnDisk = false;
+            _stateStamp = StateStamp();
+            Autostart.Set(false);
+        }
+        Log(Loc.T("Готово, обычный режим.", "Done, normal mode."));
+    });
 
     private void RestorePowerPlan(SavedState st)
     {
@@ -498,7 +671,7 @@ internal sealed class Engine
             ? st.OriginalScheme
             : PowerPlan.Balanced;
 
-        Act($"Схема питания: снова «{PowerPlan.Name(target)}»", () =>
+        Act(Loc.T($"Схема питания: снова «{PowerPlan.Name(target)}»", $"Power plan: back to “{PowerPlan.Name(target)}”"), () =>
         {
             PowerPlan.SetActive(target);
             if (st.OriginalOverlay != Guid.Empty) PowerPlan.SetOverlay(st.OriginalOverlay);
@@ -511,33 +684,34 @@ internal sealed class Engine
         if (st.Displays.Count == 0) return;
         var now = Displays.Enumerate();
 
-        // 1. Включить то, что выключали
-        bool attached = false;
-        foreach (var d in st.Displays)
+        // 1. Turn on what this program has turned off, and nothing else: a monitor that the person has
+        //    unplugged or turned off in Windows stays as it is.
+        var ours = st.Displays.Where(d => d.Detached && Find(now, d) == null).ToList();
+        foreach (var d in ours) AttachBack(d);
+        if (ours.Count > 0 && !DryRun)
         {
-            if (Find(now, d) != null) continue;
-            if (Act($"{d.Name}: включаю обратно", () => CheckDisplay(Displays.Attach(d), "включение монитора")))
-                attached = true;
-        }
-        if (attached && !DryRun)
-        {
-            CheckDisplay(Displays.Commit(), "смена набора мониторов");
-            Thread.Sleep(3000);
-            now = Displays.Enumerate();
-
-            if (st.Displays.Any(d => Find(now, d) == null))
+            var before = now;
+            now = CommitDisplays();
+            if (ours.Any(d => Find(now, d) == null))
             {
-                Act("Мониторы: включаю режим «Расширить» (запасной способ)", () =>
+                Act(Loc.T("Мониторы: включаю режим «Расширить» (запасной способ)", "Monitors: turning on the “Extend” mode (the second way)"), () =>
                 {
                     int rc = Displays.ExtendAll();
-                    if (rc != 0) throw new InvalidOperationException("Windows вернула ошибку " + rc);
+                    if (rc != 0) throw new InvalidOperationException(Loc.T("Windows вернула ошибку ", "Windows returned error ") + rc);
                 });
-                Thread.Sleep(3000);
+                Pause(3000);
                 now = Displays.Enumerate();
             }
+
+            // “Extend” turns on every connected monitor. Those that were off before stay off.
+            var extra = now.Where(x => !x.Primary && !before.Any(x.Same) && !ours.Any(x.Same)).ToList();
+            foreach (var x in extra)
+                Act(Loc.T($"{x.Label}: был выключен не программой, снова выключаю", $"{x.Label}: was off before, turning it off again"),
+                    () => CheckDisplay(Displays.Detach(x.Device), Loc.T("отключение монитора", "turning the monitor off")));
+            if (extra.Count > 0) now = CommitDisplays();
         }
 
-        // 2. Яркость — до смены частоты (см. ApplyDisplays)
+        // 2. Brightness goes before the refresh rate (see ApplyDisplays)
         var ddc = st.Displays.Any(d => d.Brightness != null) ? Displays.ReadBrightness() : [];
         foreach (var d in st.Displays)
         {
@@ -547,26 +721,28 @@ internal sealed class Engine
             int? current = ddc.TryGetValue(cur.Device, out var b) ? b.Percent : null;
             if (current == original) continue;
 
-            if (!Act($"{d.Name}: яркость {(current?.ToString() ?? "?")} → {original} %", () =>
+            if (!Act(BrightnessText(d, current, original), () =>
                 {
                     if (!SetBrightnessPatiently(cur.Device, original))
-                        throw new InvalidOperationException("монитор не принял команду");
+                        throw new InvalidOperationException(Loc.T("монитор не принял команду", "the monitor did not take the command"));
                 }))
-                Log($"    верните яркость кнопками на мониторе (была {original} %)");
+                Log(Loc.T($"    верните яркость кнопками на мониторе (была {original} %)", $"    set the brightness with the buttons on the monitor (it was {original}%)"));
         }
 
-        // 3. Частота
+        // 3. Refresh rate
         foreach (var d in st.Displays)
         {
             var cur = Find(now, d);
             if (cur == null)
             {
-                if (!DryRun) Log($"  ! {d.Name}: включить не удалось — нажмите Win+P и выберите «Расширить»");
+                if (DryRun) continue;
+                Log(d.Detached
+                    ? Loc.T($"  ! {d.Label}: включить не удалось, нажмите Win+P и выберите «Расширить»", $"  ! {d.Label}: could not be turned on, press Win+P and choose “Extend”")
+                    : Loc.T($"  ! {d.Label}: сейчас не подключён, пропускаю (частота была {d.Hz} Гц)", $"  ! {d.Label}: not connected now, skipped (its refresh rate was {d.Hz} Hz)"));
                 continue;
             }
             if (cur.Hz == d.Hz) continue;
-            Act($"{d.Name}: частота {cur.Hz} → {d.Hz} Гц",
-                () => CheckDisplay(Displays.SetRefresh(cur.Device, d.Hz, false), "смена частоты"));
+            Act(RefreshText(d, cur.Hz, d.Hz), () => CheckDisplay(Displays.SetRefresh(cur.Device, d.Hz, false), Loc.T("смена частоты", "changing the refresh rate")));
         }
     }
 
@@ -576,8 +752,8 @@ internal sealed class Engine
         var g = Nvml.Read();
         if (g == null || double.IsNaN(g.LimitW) || Math.Abs(g.LimitW - original) < 0.5) return;
 
-        if (!Act($"Видеокарта: лимит мощности {g.LimitW:0} → {original:0} Вт", () => SetGpuLimit(original)))
-            Log("    лимит сам станет обычным после перезагрузки ПК");
+        if (!Act(GpuText(g.LimitW, original), () => SetGpuLimit(original)))
+            Log(Loc.T("    лимит сам станет обычным после перезагрузки ПК", "    the limit goes back to normal by itself after the PC is restarted"));
     }
 
     private void ReopenApps(SavedState st)
@@ -589,7 +765,7 @@ internal sealed class Engine
         {
             if (!File.Exists(a.ExePath))
             {
-                Log($"  ! {a.Name}: файл программы не найден — запустите вручную");
+                Log(Loc.T($"  ! {a.Name}: файл программы не найден, запустите вручную", $"  ! {a.Name}: the program file was not found, start it yourself"));
                 continue;
             }
 
@@ -598,18 +774,46 @@ internal sealed class Engine
 
             if (a.Mode == "command")
             {
-                if (running) Act($"{a.Name}: снимаю с паузы", () => Start(a.ExePath, a.ReopenArgs ?? ""));
+                if (running) Act(Loc.T($"{a.Name}: снимаю с паузы", $"{a.Name}: resuming"), () => Procs.Start(a.ExePath, a.ReopenArgs ?? ""));
             }
             else if (!running)
             {
-                Act($"{a.Name}: запускаю снова", () => Start(a.ExePath, Procs.ArgsOf(a.CommandLine, a.ExePath)));
+                Act(Loc.T($"{a.Name}: запускаю снова", $"{a.Name}: starting again"), () => Procs.Start(a.ExePath, Procs.ArgsOf(a.CommandLine, a.ExePath)));
             }
         }
     }
 
-    // ------------------------------------------------------------------ помощники
+    // ------------------------------------------------------------------ helpers
 
-    /// <summary>Выполняет одно действие и пишет о нём в журнал; в режиме плана — только описывает.</summary>
+    /// <summary>
+    /// The window and a shortcut with --apply are two copies of the program. They take turns, so that the second one
+    /// cannot take the half reduced state of the first one for the original.
+    /// </summary>
+    private void Exclusively(Action action)
+    {
+        lock (_gate)
+        {
+            if (DryRun) { action(); return; }
+
+            Mutex turn;
+            try { turn = new Mutex(false, GateName); }
+            catch (UnauthorizedAccessException) { turn = new Mutex(); }   // the other copy runs as administrator, there is no way to ask it
+
+            using var _ = turn;
+            bool mine;
+            try { mine = turn.WaitOne(TimeSpan.FromMinutes(2)); }
+            catch (AbandonedMutexException) { mine = true; }   // the other copy was closed halfway, state.json tells how it was
+            if (!mine)
+            {
+                Log(Loc.T("  ✗ другая копия программы ещё меняет настройки, попробуйте позже", "  ✗ another copy of the program is still changing the settings, try again later"));
+                return;
+            }
+            try { action(); }
+            finally { turn.ReleaseMutex(); }
+        }
+    }
+
+    /// <summary>Does one thing and writes it to the log; in the plan mode only describes it.</summary>
     private bool Act(string what, Action action)
     {
         if (DryRun)
@@ -625,7 +829,7 @@ internal sealed class Engine
         }
         catch (Exception e)
         {
-            Log($"  ✗ {what} — {e.Message}");
+            Log($"  ✗ {what}: {e.Message}");
             return false;
         }
     }
@@ -636,16 +840,28 @@ internal sealed class Engine
         catch (Exception e) { Log($"  ✗ {section}: {e.Message}"); }
     }
 
-    private static DisplayInfo? Find(List<DisplayInfo> now, SavedDisplay d)
+    private static string RefreshText(DisplayInfo d, int from, int to) =>
+        Loc.T($"{d.Label}: частота {from} → {to} Гц", $"{d.Label}: refresh rate {from} → {to} Hz");
+
+    private static string BrightnessText(DisplayInfo d, int? from, int to) =>
+        Loc.T($"{d.Label}: яркость {from?.ToString() ?? "?"} → {to} %", $"{d.Label}: brightness {from?.ToString() ?? "?"} → {to}%");
+
+    private static string GpuText(double from, double to) =>
+        Loc.T($"Видеокарта: лимит мощности {from:0} → {to:0} Вт", $"Graphics card: power limit {from:0} → {to:0} W");
+
+    private static DisplayInfo? Find(List<DisplayInfo> now, SavedDisplay d) => now.FirstOrDefault(d.Same);
+
+    private bool AttachBack(SavedDisplay d) =>
+        Act(Loc.T($"{d.Label}: включаю обратно", $"{d.Label}: turning back on"),
+            () => CheckDisplay(Displays.Attach(d), Loc.T("включение монитора", "turning the monitor on")));
+
+    /// <summary>Applies the monitors that were turned on or off and waits until Windows has rebuilt the desktop.</summary>
+    private List<DisplayInfo> CommitDisplays()
     {
-        if (d.MonitorId.Length > 0)
-        {
-            var byId = now.FirstOrDefault(x => x.MonitorId.Equals(d.MonitorId, StringComparison.OrdinalIgnoreCase));
-            if (byId != null) return byId;
-        }
-        // Запасной вариант — по имени выхода, если у того монитора идентификатор не читается.
-        return now.FirstOrDefault(x => x.Device.Equals(d.Device, StringComparison.OrdinalIgnoreCase)
-                                       && (x.MonitorId.Length == 0 || d.MonitorId.Length == 0));
+        int rc = Displays.Commit();
+        if (rc != 0) Log($"  ✗ {Loc.T("смена набора мониторов", "changing the set of monitors")}: {Displays.Explain(rc)}");
+        Pause(3000);
+        return Displays.Enumerate();
     }
 
     private static void CheckDisplay(int rc, string what)
@@ -654,8 +870,8 @@ internal sealed class Engine
     }
 
     /// <summary>
-    /// Ставит яркость и перечитывает её у монитора: некоторые мониторы подтверждают команду,
-    /// но не выполняют её. Повторяем, пока значение действительно не изменится (до ~10 секунд).
+    /// Sets the brightness and reads it back: some monitors confirm the command but do not carry it out.
+    /// Repeats until the value has really changed (up to about 10 seconds).
     /// </summary>
     internal static bool SetBrightnessPatiently(string device, int percent)
     {
@@ -663,62 +879,25 @@ internal sealed class Engine
         {
             if (Displays.SetBrightness(device, percent))
             {
-                Thread.Sleep(400);
+                Pause(400);
                 if (Displays.ReadBrightness().TryGetValue(device, out var now) && Math.Abs(now.Percent - percent) <= 1)
                     return true;
             }
-            Thread.Sleep(600);
+            Pause(600);
         }
         return false;
     }
 
     /// <summary>
-    /// Лимит мощности видеокарты. Windows разрешает менять его только администратору, поэтому
-    /// программа запускает саму себя с повышением прав на одну эту команду (появится запрос UAC).
+    /// The power limit of the graphics card. Windows lets only an administrator change it, so the program starts
+    /// itself with administrator rights just for this one command (the UAC prompt appears).
     /// </summary>
     private static void SetGpuLimit(double watts)
     {
         int rc = Nvml.SetLimit(watts);
         if (rc == 0) return;
-        if (rc != Nvml.NoPermission) throw new InvalidOperationException("драйвер вернул ошибку " + rc);
-
-        var psi = new ProcessStartInfo(Environment.ProcessPath!, "--set-gpu-limit " + watts.ToString("0", CultureInfo.InvariantCulture))
-        {
-            UseShellExecute = true,
-            Verb = "runas",
-            WindowStyle = ProcessWindowStyle.Hidden
-        };
-        try
-        {
-            using var helper = Process.Start(psi) ?? throw new InvalidOperationException("не удалось запустить помощника");
-            if (!helper.WaitForExit(30000)) throw new InvalidOperationException("помощник не ответил");
-            if (helper.ExitCode != 0) throw new InvalidOperationException("драйвер вернул ошибку " + helper.ExitCode);
-        }
-        catch (Win32Exception e) when (e.NativeErrorCode == 1223)
-        {
-            throw new InvalidOperationException("вы отказали в запросе прав администратора");
-        }
-    }
-
-    private static void Start(string exe, string args)
-    {
-        using var _ = Process.Start(new ProcessStartInfo(exe, args)
-        {
-            UseShellExecute = true,
-            WorkingDirectory = Path.GetDirectoryName(exe) ?? ""
-        });
-    }
-
-    /// <summary>Пока профиль включён — открываться при входе в Windows и напоминать вернуть всё обратно.</summary>
-    private static void SetAutostart(bool on)
-    {
-        try
-        {
-            using var key = Registry.CurrentUser.CreateSubKey(RunKey);
-            if (on) key.SetValue(RunValue, $"\"{Environment.ProcessPath}\" --resume");
-            else key.DeleteValue(RunValue, false);
-        }
-        catch { }
+        if (rc != Nvml.NoPermission) throw new InvalidOperationException(Loc.T("драйвер вернул ошибку ", "the driver returned error ") + rc);
+        AdminHelper.SetGpuLimit(watts);
     }
 
     private void SaveState()
@@ -727,10 +906,21 @@ internal sealed class Engine
         try
         {
             string tmp = StatePath + ".tmp";
-            File.WriteAllText(tmp, JsonSerializer.Serialize(State, AppConfig.Json), new UTF8Encoding(false));
+            // Straight to the disk, past the caches: the battery can run out at any moment.
+            using (var file = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None, 4096, FileOptions.WriteThrough))
+            {
+                JsonSerializer.Serialize(file, State, AppConfig.Json);
+                file.Flush(true);
+            }
             File.Move(tmp, StatePath, true);
+            _stateOnDisk = true;
+            _stateStamp = StateStamp();
         }
-        catch (Exception e) { Log("  ! не удалось сохранить state.json: " + e.Message); }
+        catch (Exception e)
+        {
+            Log(Loc.T("  ! не удалось сохранить state.json, не закрывайте программу, пока не вернёте всё как было: ",
+                "  ! state.json could not be saved, do not close the program until you have restored everything: ") + e.Message);
+        }
     }
 
     private void Log(string text)
@@ -741,14 +931,15 @@ internal sealed class Engine
             {
                 var info = new FileInfo(LogPath);
                 if (info.Exists && info.Length > 512 * 1024) info.Delete();
-                File.AppendAllText(LogPath, $"{DateTime.Now:yyyy-MM-dd HH:mm:ss}  {text}{Environment.NewLine}", Encoding.UTF8);
+                string time = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
+                File.AppendAllText(LogPath, $"{time}  {text}{Environment.NewLine}", Encoding.UTF8);
             }
             catch { }
         }
         Logged?.Invoke(text);
     }
 
-    /// <summary>Данные лежат рядом с exe; если туда нельзя писать — в %LOCALAPPDATA%\UpsMode.</summary>
+    /// <summary>The data lies next to the exe; if that folder cannot be written to, in %LOCALAPPDATA%\UpsMode.</summary>
     private static string ResolveDataDir(bool dryRun)
     {
         string exeDir = AppContext.BaseDirectory;

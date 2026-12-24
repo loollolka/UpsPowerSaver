@@ -8,24 +8,36 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>UpsMode</AssemblyName>
     <RootNamespace>UpsMode</RootNamespace>
-    <Product>Режим ИБП</Product>
-    <AssemblyTitle>Режим ИБП</AssemblyTitle>
-    <Version>1.0.0</Version>
+    <Version>1.1.0</Version>
+    <Product>UPS Mode</Product>
+    <AssemblyTitle>UPS Mode</AssemblyTitle>
+    <Description>Power saving with one button while the PC runs on a UPS</Description>
     <StartupObject>UpsMode.Program</StartupObject>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>app.ico</ApplicationIcon>
-
-    <!-- Один exe-файл; нужен только установленный .NET Desktop Runtime 10 -->
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
     <SelfContained>false</SelfContained>
     <PublishSingleFile>true</PublishSingleFile>
-    <EnableSingleFileAnalyzer>false</EnableSingleFileAnalyzer>
-    <DebugType>embedded</DebugType>
-    <SatelliteResourceLanguages>ru</SatelliteResourceLanguages>
+    <SatelliteResourceLanguages>en;ru</SatelliteResourceLanguages>
+    <!-- The tests are a project of their own with a made-up PC instead of the files in Native. -->
+    <DefaultItemExcludes>$(DefaultItemExcludes);tests\**;dist\**</DefaultItemExcludes>
+  </PropertyGroup>
+
+  <!-- dotnet publish -c Release: one UpsMode.exe that uses the installed .NET 10 Desktop Runtime, see build.cmd. -->
+  <PropertyGroup Condition="'$(Configuration)' == 'Release'">
+    <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
+    <DebugType>none</DebugType>
+    <AllowedReferenceRelatedFileExtensions>none</AllowedReferenceRelatedFileExtensions>
+    <!-- Keep the builder's folder paths out of the .exe and make builds reproducible. -->
+    <Deterministic>true</Deterministic>
+    <PathMap>$(MSBuildProjectDirectory)=\src\UpsMode</PathMap>
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
   </PropertyGroup>
 
   <ItemGroup>
     <EmbeddedResource Include="DefaultProfiles.json" LogicalName="DefaultProfiles.json" />
+    <!-- Without WithCulture=false the name ".ru.json" would send this file to a separate Russian dll. -->
+    <EmbeddedResource Include="DefaultProfiles.ru.json" LogicalName="DefaultProfiles.ru.json" WithCulture="false" />
     <Resource Include="app.ico" />
   </ItemGroup>
 

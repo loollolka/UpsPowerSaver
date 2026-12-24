@@ -4,34 +4,11 @@ using Microsoft.Win32;
 
 namespace UpsMode.Native;
 
-/// <summary>Монитор, подключённый к рабочему столу, и его текущий режим.</summary>
-internal class DisplayInfo
-{
-    /// <summary>Имя выхода видеокарты, например \\.\DISPLAY1.</summary>
-    public string Device { get; set; } = "";
-    /// <summary>Идентификатор самого монитора (модель + разъём) — не меняется между перезагрузками.</summary>
-    public string MonitorId { get; set; } = "";
-    public string Name { get; set; } = "";
-    public bool Primary { get; set; }
-    public int X { get; set; }
-    public int Y { get; set; }
-    public int Width { get; set; }
-    public int Height { get; set; }
-    public int Hz { get; set; }
-    public int Bpp { get; set; }
-    public int Orientation { get; set; }
-}
-
-internal readonly record struct Brightness(int Current, int Max)
-{
-    public int Percent => Max <= 0 ? 0 : (int)Math.Round(Current * 100.0 / Max);
-}
-
 /// <summary>
-/// Мониторы: частота и отключение — штатным ChangeDisplaySettingsEx (как в «Параметрах» Windows),
-/// яркость — по DDC/CI (то же, что кнопки на самом мониторе).
+/// Monitors: refresh rate and turning off through ChangeDisplaySettingsEx (the same as Windows Settings),
+/// brightness over DDC/CI (the same as the buttons on the monitor itself).
 /// </summary>
-internal static class Displays
+internal static partial class Displays
 {
     public static List<DisplayInfo> Enumerate()
     {
@@ -50,7 +27,7 @@ internal static class Displays
             var monitor = NewDisplayDevice();
             if (EnumDisplayDevices(adapter.DeviceName, 0, ref monitor, GetDeviceInterfaceName))
             {
-                // \\?\DISPLAY#<модель>#<экземпляр>#{<класс устройства>}
+                // \\?\DISPLAY#<model>#<instance>#{<device class>}
                 string[] parts = monitor.DeviceID.Split('#');
                 if (parts.Length >= 3)
                 {
@@ -58,7 +35,6 @@ internal static class Displays
                     name = EdidName(parts[1], parts[2]) ?? "";
                 }
             }
-            if (name.Length == 0) name = "Монитор " + (list.Count + 1);
 
             list.Add(new DisplayInfo
             {
@@ -78,7 +54,7 @@ internal static class Displays
         return list;
     }
 
-    /// <summary>Частоты, которые монитор умеет на данном разрешении.</summary>
+    /// <summary>Refresh rates that the monitor supports at this resolution.</summary>
     public static List<int> RefreshRates(string device, int width, int height, int bpp)
     {
         var rates = new SortedSet<int>();
@@ -93,22 +69,7 @@ internal static class Displays
         return [.. rates];
     }
 
-    /// <summary>
-    /// Подбирает частоту: самую высокую из доступных, не превышающую запрошенную.
-    /// Выше исходной не поднимает никогда.
-    /// </summary>
-    public static int PickRefresh(IReadOnlyCollection<int> rates, int requested, int original)
-    {
-        if (rates.Count == 0) return original;
-        int cap = Math.Min(requested, original);
-        // +1: частоту 59,94 Гц драйверы называют и «59», и «60»
-        var fit = rates.Where(r => r <= cap + 1 && r <= original).ToList();
-        if (fit.Count > 0) return fit.Max();
-        int lowest = rates.Min();
-        return lowest < original ? lowest : original;
-    }
-
-    /// <summary>Меняет частоту. testOnly — только спросить драйвер, примет ли он такой режим.</summary>
+    /// <summary>Changes the refresh rate. testOnly: only ask the driver whether it would accept the mode.</summary>
     public static int SetRefresh(string device, int hz, bool testOnly)
     {
         var m = NewDevMode();
@@ -118,15 +79,15 @@ internal static class Displays
         return ChangeDisplaySettingsEx(device, ref m, IntPtr.Zero, testOnly ? Test : UpdateRegistry, IntPtr.Zero);
     }
 
-    /// <summary>Отключает монитор от рабочего стола (он уходит в ждущий режим). Нужен Commit().</summary>
+    /// <summary>Takes the monitor off the desktop (it goes to standby). Needs Commit().</summary>
     public static int Detach(string device)
     {
         var m = NewDevMode();
-        m.dmFields = FieldPosition | FieldWidth | FieldHeight;   // нулевой размер = «отключить»
+        m.dmFields = FieldPosition | FieldWidth | FieldHeight;   // zero size = "turn off"
         return ChangeDisplaySettingsEx(device, ref m, IntPtr.Zero, UpdateRegistry | NoReset, IntPtr.Zero);
     }
 
-    /// <summary>Подключает монитор обратно в прежнем режиме и на прежнем месте. Нужен Commit().</summary>
+    /// <summary>Brings the monitor back in its former mode and place. Needs Commit().</summary>
     public static int Attach(DisplayInfo d)
     {
         var m = NewDevMode();
@@ -141,27 +102,15 @@ internal static class Displays
         return ChangeDisplaySettingsEx(d.Device, ref m, IntPtr.Zero, UpdateRegistry | NoReset, IntPtr.Zero);
     }
 
-    /// <summary>Применяет накопленные Detach/Attach разом.</summary>
+    /// <summary>Applies the collected Detach/Attach calls at once.</summary>
     public static int Commit() => ChangeDisplaySettingsExNull(null, IntPtr.Zero, IntPtr.Zero, 0, IntPtr.Zero);
 
-    /// <summary>Запасной способ включить все мониторы: то же, что Win+P → «Расширить».</summary>
+    /// <summary>The second way to bring monitors back, turns on every connected one: the same as Win+P, Extend.</summary>
     public static int ExtendAll() => SetDisplayConfig(0, IntPtr.Zero, 0, IntPtr.Zero, TopologyExtend | SdcApply);
 
-    public static string Explain(int code) => code switch
-    {
-        0 => "успешно",
-        1 => "нужна перезагрузка",
-        -1 => "драйвер отказал",
-        -2 => "режим не поддерживается",
-        -3 => "не удалось сохранить настройку",
-        -4 => "неверные флаги",
-        -5 => "неверный параметр",
-        _ => "ошибка " + code
-    };
+    // ---------- brightness (DDC/CI) ----------
 
-    // ---------- яркость (DDC/CI) ----------
-
-    /// <summary>Яркость мониторов, которые отвечают по DDC/CI. Ключ — имя выхода (\\.\DISPLAYn).</summary>
+    /// <summary>Brightness of the monitors that answer over DDC/CI. The key is the output name (\\.\DISPLAYn).</summary>
     public static Dictionary<string, Brightness> ReadBrightness()
     {
         var result = new Dictionary<string, Brightness>(StringComparer.OrdinalIgnoreCase);
@@ -185,7 +134,7 @@ internal static class Displays
             for (int i = 0; i < 3 && !ok; i++)
             {
                 ok = SetVCPFeature(handle, VcpBrightness, value);
-                Thread.Sleep(60);   // мониторам нужна пауза между командами DDC/CI
+                Thread.Sleep(60);   // monitors need a pause between DDC/CI commands
             }
         });
         return ok;
@@ -224,7 +173,7 @@ internal static class Displays
         }
     }
 
-    /// <summary>Название модели из EDID (то, что монитор сам о себе сообщает).</summary>
+    /// <summary>The model name from EDID (what the monitor says about itself).</summary>
     private static string? EdidName(string hardwareId, string instance)
     {
         try

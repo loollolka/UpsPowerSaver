@@ -1,31 +1,40 @@
-// Настройки программы «Режим ИБП».
-// Файл можно править в Блокноте — программа перечитает его, когда вы вернётесь в её окно.
-// Если в файле ошибка, программа возьмёт встроенные настройки и напишет об этом.
+// Settings of UPS Mode.
+// You can edit this file in Notepad: the program reads it again when you come back to its window.
+// If there is an error in the file, the program uses its built-in settings and tells you about it.
 //
-// Поля режима экономии:
-//   cpuBoost            — true/false: оставить ли процессору турбо-разгон (false заметно экономит)
-//   cpuMaxPercent       — потолок частоты процессора, 30–100 %
-//   cpuEpp              — 0–100: насколько неохотно процессор разгоняется (100 = максимум экономии)
-//   gpuPowerLimitW      — лимит мощности видеокарты в ваттах (страховка от тяжёлой нагрузки).
-//                         Windows спросит права администратора. null = не трогать.
-//                         Меньше минимума карты поставить нельзя — программа сама поднимет до него
-//                         (минимум видно в UpsMode.exe --status)
-//   primaryBrightness   — яркость основного монитора, 0–100 %; null = не трогать
-//   primaryRefreshHz    — частота основного монитора, Гц; null = не трогать
-//   secondary           — "off": отключить остальные мониторы, "keep": оставить
-//   closeApps           — какие программы из списка apps закрыть (названия как в apps);
-//                         [] = ничего не закрывать. Пример: ["Wallpaper Engine", "Discord"]
-//   screenOffMin        — через сколько минут простоя гасить экран; null = как было
-//   hibernateIdleMin    — через сколько минут простоя уйти в гибернацию; null = никогда
+// The window works with the first profile in the list. The others are turned on from the command line
+// or from a shortcut: UpsMode.exe --apply <id>
 //
-// Список apps:
-//   processes           — имена процессов без .exe
-//   mode                — "kill": закрыть и запустить снова при возврате;
-//                         "command": не закрывать, а дать команду (closeArgs / reopenArgs)
-//   closeArgs           — для "kill": аргументы для вежливого выхода (у Steam это -shutdown)
-//   keepIfSteamGameRunning — не закрывать, пока в Steam запущена игра
+// Fields of a profile:
+//   id                  - a short name for the command line
+//   name, hint          - the title and the line below it in the window
+//   cpuBoost            - true/false: let the processor use turbo (false saves a lot)
+//   cpuMaxPercent       - the highest processor speed, 30-100 %
+//   cpuEpp              - 0-100: how unwillingly the processor speeds up (100 = saves the most)
+//   gpuPowerLimitW      - power limit of the graphics card in watts, NVIDIA only (insurance against a heavy load).
+//                         Windows asks for administrator rights. null = leave it alone.
+//                         The program only lowers the limit. It cannot go below the minimum of the card: then
+//                         the program sets that minimum (UpsMode.exe --status shows it)
+//   primaryBrightness   - brightness of the main monitor, 0-100 %; null = leave it alone.
+//                         Works if the monitor answers over DDC/CI (laptop screens do not)
+//   primaryRefreshHz    - refresh rate of the main monitor, Hz; null = leave it alone
+//   secondary           - "off": turn off the other monitors, "keep": leave them on
+//   secondaryBrightness - brightness of the other monitors, 0-100 %; null = leave it alone
+//   secondaryRefreshHz  - refresh rate of the other monitors, Hz; null = leave it alone
+//   closeApps           - which programs from the apps list to close (names as in apps);
+//                         [] = close nothing. Example: ["Wallpaper Engine", "Discord"]
+//   screenOffMin        - minutes without activity until the screen turns off; null = as it was
+//   hibernateIdleMin    - minutes without activity until the PC hibernates; null = never
+//
+// Fields in the apps list:
+//   processes           - process names without .exe
+//   mode                - "kill": close it, and start it again when everything is restored;
+//                         "command": do not close it, give it a command (closeArgs / reopenArgs)
+//   closeArgs           - for "kill": arguments for a polite exit (for Steam it is -shutdown)
+//   relaunch            - for "kill": false = do not start it again
+//   keepIfSteamGameRunning - do not close it while a Steam game is running
 {
-  // Пока экономия включена, программа откроется после перезагрузки и напомнит вернуть всё как было
+  // While power saving is on, the program opens when you sign in to Windows and reminds you to restore everything
   "remindAfterReboot": true,
 
   "apps": [
@@ -55,8 +64,8 @@
   "profiles": [
     {
       "id": "write",
-      "name": "Дописать",
-      "hint": "Доделать работу, пока ИБП держит",
+      "name": "Finish up",
+      "hint": "Finish your work while the UPS lasts",
       "cpuBoost": false,
       "cpuMaxPercent": 70,
       "cpuEpp": 80,
@@ -64,6 +73,8 @@
       "primaryBrightness": null,
       "primaryRefreshHz": 60,
       "secondary": "keep",
+      "secondaryBrightness": null,
+      "secondaryRefreshHz": null,
       "closeApps": [],
       "screenOffMin": 5,
       "hibernateIdleMin": 10

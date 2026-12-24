@@ -1,4 +1,5 @@
 using System.Reflection;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
@@ -6,7 +7,7 @@ using System.Text.Json.Serialization;
 
 namespace UpsMode;
 
-/// <summary>Программа, которую профиль может закрыть (см. пояснения в profiles.json).</summary>
+/// <summary>A program that a profile may close (explained in profiles.json).</summary>
 internal sealed class AppDef
 {
     public string Name { get; set; } = "";
@@ -39,6 +40,21 @@ internal sealed class Profile
     public int? HibernateIdleMin { get; set; }
 
     [JsonIgnore] public bool SecondaryOff => Secondary == "off";
+
+    [JsonIgnore] public string Title => Shown(Name);
+    [JsonIgnore] public string TitleHint => Shown(Hint);
+
+    /// <summary>
+    /// The texts of the built-in profile follow the language of the window, whichever language the file was
+    /// written in. Texts that the person has written are shown as they are.
+    /// </summary>
+    public static string Shown(string text) => text switch
+    {
+        "Дописать" or "Finish up" => Loc.T("Дописать", "Finish up"),
+        "Доделать работу, пока ИБП держит" or "Finish your work while the UPS lasts"
+            => Loc.T("Доделать работу, пока ИБП держит", "Finish your work while the UPS lasts"),
+        _ => text
+    };
 }
 
 internal sealed class AppConfig
@@ -57,23 +73,41 @@ internal sealed class AppConfig
         Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping
     };
 
-    /// <summary>Встроенный profiles.json с пояснениями — из него же создаётся файл при первом запуске.</summary>
-    public static string DefaultText()
+    /// <summary>The built-in profiles.json with explanations. The file is created from it on the first start.</summary>
+    public static string DefaultText(string language)
     {
-        using var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream("DefaultProfiles.json")
-            ?? throw new InvalidOperationException("в сборке нет встроенных профилей");
+        string name = language == "ru" ? "DefaultProfiles.ru.json" : "DefaultProfiles.json";
+        using var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream(name)
+            ?? throw new InvalidOperationException(name + " is missing in the program");
         using var reader = new StreamReader(stream, Encoding.UTF8);
         return reader.ReadToEnd();
     }
 
+    /// <summary>What version 1.0 wrote on its first start (SHA-256 of the text, two builds of 1.0).</summary>
+    private static readonly string[] TextsOf10 =
+    [
+        "4f6758b6afc70810d0468859812148215cbab6d0e908251f01f5625ea64e6758",
+        "27c3d18aa2a5314cf0cf69ee77d6a1a3da82fc16065112426106c26a3edc90a0"
+    ];
+
+    /// <summary>The person has not changed anything in this profiles.json, so it may be written again in the other language.</summary>
+    public static bool IsBuiltIn(string text)
+    {
+        string hash = Hash(text);
+        return hash == Hash(DefaultText("en")) || hash == Hash(DefaultText("ru")) || TextsOf10.Contains(hash);
+    }
+
+    private static string Hash(string text) =>
+        Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(text.TrimStart('\uFEFF').Replace("\r\n", "\n").Trim())));
+
     public static AppConfig Parse(string text)
     {
-        var cfg = JsonSerializer.Deserialize<AppConfig>(text, Json) ?? throw new InvalidDataException("файл пуст");
+        var cfg = JsonSerializer.Deserialize<AppConfig>(text, Json) ?? throw new InvalidDataException(Loc.T("файл пуст", "the file is empty"));
         cfg.Normalize();
         return cfg;
     }
 
-    /// <summary>Приводит вручную отредактированный файл к безопасным значениям.</summary>
+    /// <summary>Brings a file edited by hand to safe values.</summary>
     private void Normalize()
     {
         Apps ??= [];
@@ -96,7 +130,7 @@ internal sealed class AppConfig
         foreach (var p in Profiles)
         {
             n++;
-            p.Name = string.IsNullOrWhiteSpace(p.Name) ? "Профиль " + n : p.Name.Trim();
+            p.Name = string.IsNullOrWhiteSpace(p.Name) ? Loc.T("Профиль ", "Profile ") + n : p.Name.Trim();
             p.Id = string.IsNullOrWhiteSpace(p.Id) ? "profile" + n : p.Id.Trim();
             if (!ids.Add(p.Id)) { p.Id += "-" + n; ids.Add(p.Id); }
             p.Hint = (p.Hint ?? "").Trim();
@@ -114,8 +148,37 @@ internal sealed class AppConfig
             p.HibernateIdleMin = Clamp(p.HibernateIdleMin, 1, 600);
         }
 
-        if (Profiles.Count == 0) throw new InvalidDataException("в файле нет ни одного профиля");
+        if (Profiles.Count == 0) throw new InvalidDataException(Loc.T("в файле нет ни одного профиля", "there is not a single profile in the file"));
     }
 
     private static int? Clamp(int? value, int min, int max) => value is int v ? Math.Clamp(v, min, max) : null;
+}
+
+/// <summary>upsmode.json, next to profiles.json: the language of the window.</summary>
+internal sealed class AppSettings
+{
+    public string? Language { get; set; }
+
+    private static string PathIn(string folder) => Path.Combine(folder, "upsmode.json");
+
+    public static bool Exists(string folder) => File.Exists(PathIn(folder));
+
+    /// <summary>
+    /// "en" or "ru". People who come from 1.0 have no upsmode.json, but they do have a profiles.json with Russian
+    /// text: for them the program stays in Russian. Everybody else starts in English.
+    /// </summary>
+    public static string ReadLanguage(string folder)
+    {
+        try
+        {
+            if (Exists(folder))
+                return JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(PathIn(folder)), AppConfig.Json)?.Language == "ru" ? "ru" : "en";
+            string profiles = Path.Combine(folder, "profiles.json");
+            return File.Exists(profiles) && File.ReadAllText(profiles).Any(c => c is >= 'А' and <= 'я') ? "ru" : "en";
+        }
+        catch { return "en"; }
+    }
+
+    public static void WriteLanguage(string folder, string language) =>
+        File.WriteAllText(PathIn(folder), JsonSerializer.Serialize(new AppSettings { Language = language }, AppConfig.Json));
 }

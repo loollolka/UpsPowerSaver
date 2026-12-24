@@ -1,89 +1,119 @@
 using System.Globalization;
-using System.Text;
 using UpsMode.Native;
 
 namespace UpsMode;
 
-/// <summary>
-/// Режимы командной строки (без окна):
-///   --status            что программа видит на этом ПК (ничего не меняет)
-///   --plan [профиль]    что сделал бы профиль (ничего не меняет)
-///   --apply профиль     включить профиль — удобно для ярлыка или горячей клавиши
-///   --restore           вернуть как было
-/// </summary>
+/// <summary>The command line, without a window. See <see cref="Help"/>.</summary>
 internal static class Cli
 {
     private static readonly string[] Commands =
-        ["--status", "--plan", "--apply", "--restore", "--set-gpu-limit", "--brightness", "--help", "-h", "/?"];
+        ["--status", "--plan", "--apply", "--restore", "--set-gpu-limit", "--brightness", "--help", "-h", "/?", "--version"];
 
     public static bool IsCommand(string arg) => Commands.Contains(arg, StringComparer.OrdinalIgnoreCase);
 
+    public static string Version => typeof(Cli).Assembly.GetName().Version?.ToString(3) ?? "?";
+
+    private static string Help => Loc.T(
+        """
+        Режим ИБП {0}. Без команды открывается окно.
+
+          --status             что программа видит на этом ПК (ничего не меняет)
+          --plan [профиль]     что сделал бы профиль (ничего не меняет)
+          --apply <профиль>    включить профиль, например: --apply write
+          --restore            вернуть всё как было
+          --brightness <0-100> яркость основного монитора, если он отвечает по DDC/CI
+          --lang=en, --lang=ru язык только для этого запуска
+        """,
+        """
+        UPS Mode {0}. Without a command the window opens.
+
+          --status             what the program sees on this PC (changes nothing)
+          --plan [profile]     what a profile would do (changes nothing)
+          --apply <profile>    turn a profile on, for example: --apply write
+          --restore            restore everything
+          --brightness <0-100> brightness of the main monitor, if it answers over DDC/CI
+          --lang=en, --lang=ru language for this run only
+        """).Replace("{0}", Version);
+
     public static int Run(string[] args)
     {
-        using var o = new StreamWriter(Console.OpenStandardOutput(), new UTF8Encoding(false)) { AutoFlush = true };
+        string command = args[0].ToLowerInvariant();
+        if (command == "--set-gpu-limit") return SetGpuLimit(args);
+
+        using var o = ConsoleOutput.Open();
+        return Run(o, command, args.ElementAtOrDefault(1));
+    }
+
+    internal static int Run(TextWriter o, string command, string? argument, string? dataDir = null)
+    {
         try
         {
-            switch (args[0].ToLowerInvariant())
+            switch (command)
             {
-                case "--set-gpu-limit":
-                    return SetGpuLimit(args);
-                case "--brightness":
-                {
-                    // Яркость основного монитора: --brightness 40
-                    var primary = Displays.Enumerate().FirstOrDefault(d => d.Primary);
-                    if (primary == null || !int.TryParse(args.ElementAtOrDefault(1), out int percent)) return 2;
-                    var before = Displays.ReadBrightness().TryGetValue(primary.Device, out var b) ? b.Percent.ToString() : "?";
-                    bool ok = Engine.SetBrightnessPatiently(primary.Device, percent);
-                    var after = Displays.ReadBrightness().TryGetValue(primary.Device, out var a) ? a.Percent.ToString() : "?";
-                    o.WriteLine($"{primary.Name}: яркость {before} → {after} % ({(ok ? "получилось" : "монитор не выполнил")})");
-                    return ok ? 0 : 1;
-                }
                 case "--status":
-                    return Status(o);
+                    return Status(o, Engine.Open(dryRun: true, dataDir: dataDir));
+
                 case "--plan":
-                    return Plan(o, args.ElementAtOrDefault(1));
+                    return Plan(o, Engine.Open(dryRun: true, o.WriteLine, dataDir), argument);
+
                 case "--apply":
                 {
-                    var engine = new Engine();
-                    engine.Logged += o.WriteLine;
-                    engine.Load();
-                    var profile = FindProfile(engine, args.ElementAtOrDefault(1));
-                    if (profile == null)
-                    {
-                        o.WriteLine("Нет такого профиля. Есть: " + string.Join(", ", engine.Config.Profiles.Select(p => p.Id)));
-                        return 2;
-                    }
+                    var engine = Engine.Open(dryRun: false, o.WriteLine, dataDir);
+                    var profile = FindProfile(engine, argument);
+                    if (profile == null) return NoSuchProfile(o, engine);
                     engine.Apply(profile);
                     return 0;
                 }
+
                 case "--restore":
-                {
-                    var engine = new Engine();
-                    engine.Logged += o.WriteLine;
-                    engine.Load();
-                    engine.Restore();
+                    Engine.Open(dryRun: false, o.WriteLine, dataDir).Restore();
                     return 0;
+
+                case "--brightness":
+                {
+                    Engine.Open(dryRun: true, dataDir: dataDir);   // only for the language
+                    var primary = Displays.Enumerate().FirstOrDefault(d => d.Primary);
+                    if (primary == null || !int.TryParse(argument, out int percent))
+                    {
+                        o.WriteLine(Help);
+                        return 2;
+                    }
+                    string Now() => Displays.ReadBrightness().TryGetValue(primary.Device, out var b) ? b.Percent.ToString() : "?";
+                    string before = Now();
+                    bool ok = Engine.SetBrightnessPatiently(primary.Device, percent);
+                    o.WriteLine(Loc.T($"{primary.Label}: яркость {before} → {Now()} %", $"{primary.Label}: brightness {before} → {Now()}%")
+                        + (ok ? "" : Loc.T(" (монитор не выполнил команду)", " (the monitor did not carry out the command)")));
+                    return ok ? 0 : 1;
                 }
+
+                case "--version":
+                    o.WriteLine(Version);
+                    return 0;
+
                 default:
-                    o.WriteLine("UpsMode.exe [--status | --plan [профиль] | --apply профиль | --restore]");
+                    Engine.Open(dryRun: true, dataDir: dataDir);
+                    o.WriteLine(Help);
                     return 0;
             }
         }
         catch (Exception e)
         {
-            o.WriteLine("Ошибка: " + e);
+            o.WriteLine(Loc.T("Ошибка: ", "Error: ") + e);
             return 1;
         }
     }
 
-    /// <summary>Запускается с правами администратора самой программой — только чтобы поставить лимит видеокарте.</summary>
+    /// <summary>
+    /// The program starts itself with administrator rights only for this: to set the power limit of the graphics card.
+    /// Nobody sees any output, the exit code is the answer.
+    /// </summary>
     private static int SetGpuLimit(string[] args)
     {
         if (args.Length < 2 || !double.TryParse(args[1], NumberStyles.Float, CultureInfo.InvariantCulture, out double watts))
             return 2;
         var g = Nvml.Read();
         if (g == null) return Nvml.Unavailable;
-        if (!double.IsNaN(g.MinLimitW) && !double.IsNaN(g.MaxLimitW)) watts = Math.Clamp(watts, g.MinLimitW, g.MaxLimitW);
+        if (g.CanLimit) watts = Math.Clamp(watts, g.MinLimitW, g.MaxLimitW);
         return Nvml.SetLimit(watts);
     }
 
@@ -91,23 +121,22 @@ internal static class Cli
         key == null
             ? null
             : engine.Config.Profiles.FirstOrDefault(p =>
-                p.Id.Equals(key, StringComparison.OrdinalIgnoreCase) || p.Name.Equals(key, StringComparison.OrdinalIgnoreCase));
+                p.Id.Equals(key, StringComparison.OrdinalIgnoreCase)
+                || p.Name.Equals(key, StringComparison.OrdinalIgnoreCase)
+                || p.Title.Equals(key, StringComparison.OrdinalIgnoreCase));
 
-    private static int Plan(TextWriter o, string? key)
+    private static int NoSuchProfile(TextWriter o, Engine engine)
     {
-        var engine = new Engine(dryRun: true);
-        engine.Logged += o.WriteLine;
-        engine.Load();
+        o.WriteLine(Loc.T("Нет такого профиля. Есть: ", "There is no such profile. Profiles: ") + string.Join(", ", engine.Config.Profiles.Select(p => p.Id)));
+        return 2;
+    }
+
+    private static int Plan(TextWriter o, Engine engine, string? key)
+    {
         if (engine.ConfigError != null) o.WriteLine(engine.ConfigError);
 
-        List<Profile> profiles = key == null
-            ? engine.Config.Profiles
-            : engine.Config.Profiles.Where(p => p == FindProfile(engine, key)).ToList();
-        if (profiles.Count == 0)
-        {
-            o.WriteLine("Нет такого профиля. Есть: " + string.Join(", ", engine.Config.Profiles.Select(p => p.Id)));
-            return 2;
-        }
+        var profiles = key == null ? engine.Config.Profiles : engine.Config.Profiles.Where(p => p == FindProfile(engine, key)).ToList();
+        if (profiles.Count == 0) return NoSuchProfile(o, engine);
         foreach (var p in profiles)
         {
             engine.Apply(p);
@@ -116,103 +145,112 @@ internal static class Cli
         return 0;
     }
 
-    private static int Status(TextWriter o)
+    private static int Status(TextWriter o, Engine engine)
     {
-        var engine = new Engine(dryRun: true);
-        engine.Load();
+        string yes = Loc.T("да", "yes"), no = Loc.T("нет", "no"), noAccess = Loc.T("нет доступа", "no access");
+        void Title(string text) => o.WriteLine($"== {text} ==");
+        void Failed(Exception e) => o.WriteLine(Loc.T("ошибка: ", "error: ") + e.Message);
 
-        o.WriteLine("== Электропитание ==");
+        o.WriteLine($"{Loc.AppName} {Version}, {Environment.OSVersion.VersionString}");
+
+        o.WriteLine();
+        Title(Loc.T("Электропитание", "Power"));
         try
         {
             Guid active = PowerPlan.GetActive();
-            o.WriteLine($"Активная схема: {PowerPlan.Name(active)}  {active}");
+            o.WriteLine(Loc.T("Активная схема: ", "Active power plan: ") + $"{PowerPlan.Name(active)}  {active}");
             foreach (Guid g in PowerPlan.All())
             {
-                o.WriteLine($"  {PowerPlan.Name(g),-28} потолок {PowerPlan.ReadAc(g, PowerPlan.SubProcessor, PowerPlan.ProcMax)} %, " +
-                            $"турбо-режим {PowerPlan.ReadAc(g, PowerPlan.SubProcessor, PowerPlan.BoostMode)}, " +
-                            $"EPP {PowerPlan.ReadAc(g, PowerPlan.SubProcessor, PowerPlan.Epp)}, " +
-                            $"экран {PowerPlan.ReadAc(g, PowerPlan.SubVideo, PowerPlan.VideoIdle)} с, " +
-                            $"сон {PowerPlan.ReadAc(g, PowerPlan.SubSleep, PowerPlan.StandbyIdle)} с, " +
-                            $"гибернация {PowerPlan.ReadAc(g, PowerPlan.SubSleep, PowerPlan.HibernateIdle)} с");
+                uint? Read(Guid sub, Guid setting) => PowerPlan.ReadAc(g, sub, setting);
+                uint? max = Read(PowerPlan.SubProcessor, PowerPlan.ProcMax), boost = Read(PowerPlan.SubProcessor, PowerPlan.BoostMode),
+                    epp = Read(PowerPlan.SubProcessor, PowerPlan.Epp), screen = Read(PowerPlan.SubVideo, PowerPlan.VideoIdle),
+                    sleep = Read(PowerPlan.SubSleep, PowerPlan.StandbyIdle), hibernate = Read(PowerPlan.SubSleep, PowerPlan.HibernateIdle);
+                o.WriteLine($"  {PowerPlan.Name(g),-28} " + Loc.T(
+                    $"потолок {max} %, турбо-режим {boost}, EPP {epp}, экран {screen} с, сон {sleep} с, гибернация {hibernate} с",
+                    $"at most {max}%, turbo mode {boost}, EPP {epp}, screen {screen} s, sleep {sleep} s, hibernation {hibernate} s"));
             }
             Guid overlay = PowerPlan.GetOverlay();
-            o.WriteLine("Режим питания поверх схемы: " + (overlay == Guid.Empty ? "нет" : overlay.ToString()));
-            o.WriteLine("Схема программы существует: " + (PowerPlan.Exists(PowerPlan.Ours) ? "да" : "нет"));
-            o.WriteLine("Гибернация: " + (PowerPlan.CanHibernate ? "доступна" : "выключена"));
+            o.WriteLine(Loc.T("Режим питания поверх схемы: ", "Power mode on top of the plan: ") + (overlay == Guid.Empty ? no : overlay.ToString()));
+            o.WriteLine(Loc.T("Схема программы существует: ", "The plan of this program exists: ") + (PowerPlan.Exists(PowerPlan.Ours) ? yes : no));
+            o.WriteLine(Loc.T("Гибернация: ", "Hibernation: ") + (PowerPlan.CanHibernate ? Loc.T("доступна", "available") : Loc.T("выключена в Windows", "off in Windows")));
         }
-        catch (Exception e) { o.WriteLine("ошибка: " + e.Message); }
+        catch (Exception e) { Failed(e); }
 
         o.WriteLine();
-        o.WriteLine("== Мониторы ==");
+        Title(Loc.T("Мониторы", "Monitors"));
         try
         {
             var brightness = Displays.ReadBrightness();
             foreach (var d in Displays.Enumerate())
             {
                 string b = brightness.TryGetValue(d.Device, out var v)
-                    ? $"яркость {v.Percent} % ({v.Current}/{v.Max}, DDC/CI отвечает)"
-                    : "яркость: DDC/CI не отвечает";
-                var rates = Displays.RefreshRates(d.Device, d.Width, d.Height, d.Bpp);
-                o.WriteLine($"{d.Device}  {d.Name}{(d.Primary ? "  [основной]" : "")}");
-                o.WriteLine($"    {d.Width}x{d.Height} @ {d.Hz} Гц, позиция {d.X},{d.Y}, {b}");
-                o.WriteLine($"    частоты на этом разрешении: {string.Join(", ", rates)}");
+                    ? Loc.T($"яркость {v.Percent} % ({v.Current}/{v.Max}, DDC/CI отвечает)", $"brightness {v.Percent}% ({v.Current}/{v.Max}, answers over DDC/CI)")
+                    : Loc.T("яркость: по DDC/CI не отвечает", "brightness: does not answer over DDC/CI");
+                o.WriteLine($"{d.Device}  {d.Label}");
+                o.WriteLine(Loc.T($"    {d.Width}x{d.Height}, {d.Hz} Гц, место {d.X},{d.Y}, {b}", $"    {d.Width}x{d.Height}, {d.Hz} Hz, position {d.X},{d.Y}, {b}"));
+                o.WriteLine(Loc.T("    частоты на этом разрешении: ", "    refresh rates at this resolution: ")
+                    + string.Join(", ", Displays.RefreshRates(d.Device, d.Width, d.Height, d.Bpp)));
                 o.WriteLine($"    id: {d.MonitorId}");
             }
         }
-        catch (Exception e) { o.WriteLine("ошибка: " + e.Message); }
+        catch (Exception e) { Failed(e); }
 
         o.WriteLine();
-        o.WriteLine("== Датчики ==");
+        Title(Loc.T("Датчики", "Sensors"));
         using (var cpu = new CpuSensors())
         {
             var top = new CpuTop();
             top.Sample(1);
-            Thread.Sleep(1200);
+            Engine.Pause(1200);
             var (power, load) = cpu.Read();
-            o.WriteLine(power is double w
-                ? $"Процессор: {w:0.0} Вт, загрузка {load:0} %"
-                : $"Процессор: датчика мощности нет, загрузка {load:0} %");
+            o.WriteLine(Loc.T("Процессор: ", "Processor: ")
+                + (power is double w ? Loc.T($"{w:0.0} Вт", $"{w:0.0} W") : Loc.T("датчика мощности нет", "no power sensor"))
+                + Loc.T($", загрузка {load:0} %", $", load {load:0}%"));
 
             var g = Nvml.Read();
-            o.WriteLine(g == null
-                ? "Видеокарта: NVIDIA не найдена"
-                : $"Видеокарта: {g.Name}: {g.PowerW:0.0} Вт, загрузка {g.UtilPercent} %, " +
-                  $"лимит {g.LimitW:0} Вт (можно {g.MinLimitW:0}–{g.MaxLimitW:0}, по умолчанию {g.DefaultLimitW:0})");
+            o.WriteLine(Loc.T("Видеокарта: ", "Graphics card: ") + (g == null
+                ? Loc.T("NVIDIA с драйвером не найдена", "no NVIDIA card with its driver")
+                : g.Name + Loc.T($": {g.PowerW:0.0} Вт, загрузка {g.UtilPercent} %, ", $": {g.PowerW:0.0} W, load {g.UtilPercent}%, ")
+                    + (g.CanLimit
+                        ? Loc.T($"лимит {g.LimitW:0} Вт (можно {g.MinLimitW:0}-{g.MaxLimitW:0}, по умолчанию {g.DefaultLimitW:0})",
+                            $"limit {g.LimitW:0} W (allowed {g.MinLimitW:0}-{g.MaxLimitW:0}, default {g.DefaultLimitW:0})")
+                        : Loc.T("лимит не меняется", "the limit cannot be changed"))));
 
             o.WriteLine();
-            o.WriteLine("== Кто грузит процессор ==");
+            Title(Loc.T("Кто грузит процессор", "What loads the processor"));
             foreach (var t in top.Sample(8))
-                o.WriteLine($"  {t.Percent,5:0.0} %  {t.Name}{(t.Count > 1 ? " x" + t.Count : "")}{(t.Closable ? "" : "  (системный)")}");
+                o.WriteLine($"  {t.Percent,5:0.0} %  {t.Name}{(t.Count > 1 ? " x" + t.Count : "")}{(t.Closable ? "" : Loc.T("  (системный)", "  (system)"))}");
         }
 
         o.WriteLine();
-        o.WriteLine("== Программы из списка ==");
+        Title(Loc.T("Программы из списка apps", "Programs from the apps list"));
         var snapshot = Procs.Snapshot();
         foreach (var app in engine.Config.Apps)
         {
             var rows = snapshot.Where(r => r.Session == Procs.CurrentSession && app.Processes.Contains(r.Name, StringComparer.OrdinalIgnoreCase)).ToList();
             if (rows.Count == 0)
             {
-                o.WriteLine($"{app.Name}: не запущена");
+                o.WriteLine($"{app.Name}: " + Loc.T("не запущена", "not running"));
                 continue;
             }
             var pids = rows.Select(r => r.Pid).ToHashSet();
             var root = rows.FirstOrDefault(r => !pids.Contains(r.ParentPid));
             if (root.Pid == 0) root = rows[0];
-            o.WriteLine($"{app.Name}: запущена, процессов {rows.Count}");
-            o.WriteLine($"    путь: {Procs.GetPath(root.Pid) ?? "нет доступа"}");
-            o.WriteLine($"    командная строка: {Procs.GetCommandLine(root.Pid) ?? "нет доступа"}");
+            o.WriteLine($"{app.Name}: " + Loc.T($"запущена, процессов: {rows.Count}", $"running, processes: {rows.Count}"));
+            o.WriteLine(Loc.T("    путь: ", "    path: ") + (Procs.GetPath(root.Pid) ?? noAccess));
+            o.WriteLine(Loc.T("    командная строка: ", "    command line: ") + (Procs.GetCommandLine(root.Pid) ?? noAccess));
         }
-        o.WriteLine("В Steam запущена игра: " + (Procs.SteamGameRunning() ? "да" : "нет"));
+        o.WriteLine(Loc.T("В Steam запущена игра: ", "A Steam game is running: ") + (Procs.SteamGameRunning() ? yes : no));
 
         o.WriteLine();
-        o.WriteLine("== Состояние ==");
-        o.WriteLine("Папка данных: " + engine.DataDir);
+        Title(Loc.T("Состояние", "State"));
+        o.WriteLine(Loc.T("Папка данных: ", "Data folder: ") + engine.DataDir);
         if (engine.ConfigError != null) o.WriteLine(engine.ConfigError);
-        o.WriteLine("Профили: " + string.Join(", ", engine.Config.Profiles.Select(p => $"{p.Id} («{p.Name}»)")));
-        o.WriteLine(engine.State == null
-            ? "Сейчас: обычный режим"
-            : $"Сейчас: включён профиль «{engine.State.ProfileName}» с {engine.State.AppliedAt:dd.MM HH:mm}");
+        if (engine.StateError != null) o.WriteLine(engine.StateError);
+        o.WriteLine(Loc.T("Профили: ", "Profiles: ") + string.Join(", ", engine.Config.Profiles.Select(p => $"{p.Id} ({p.Title})")));
+        o.WriteLine(engine.State is { } st
+            ? Loc.T($"Сейчас: включён профиль «{st.ProfileTitle}» с {Loc.When(st.AppliedAt)}", $"Now: the profile “{st.ProfileTitle}” is on since {Loc.When(st.AppliedAt)}")
+            : Loc.T("Сейчас: обычный режим", "Now: normal mode"));
         return 0;
     }
 }

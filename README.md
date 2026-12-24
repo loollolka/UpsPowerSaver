@@ -36,7 +36,7 @@ The monitors, the graphics card and the watts in the pictures are made up.
   - the graphics card gets a power limit of 100 W (NVIDIA only);
   - the main monitor goes down to 60 Hz;
   - the screen turns off after 5 minutes without activity, and after 10 minutes the PC hibernates. Ordinary sleep is off meanwhile: if the battery runs out, a sleeping PC loses everything that was open.
-- **Restore everything** brings all of this back. How it was is written to the disk before the first change, so the button also works after a restart or if the battery ran out. While power saving is on, the program opens when you sign in to Windows, as a reminder.
+- **Restore everything** brings all of this back. The original settings are written to the disk before the first change, so the button also works after a restart or if the battery ran out. While power saving is on, the program opens when you sign in to Windows, as a reminder.
 - **Hibernate** and **Shut down** both ask first.
 - **The log** shows every change, and also what did not work and why.
 - **Off by default**, can be turned on in the settings: lower brightness, turning off the second monitor, closing or pausing programs and starting them again later.
